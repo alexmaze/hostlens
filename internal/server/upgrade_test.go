@@ -1,0 +1,111 @@
+package server
+
+import (
+	"runtime"
+	"testing"
+
+	"hostlens/internal/config"
+	"hostlens/internal/node"
+	"hostlens/internal/tunnel"
+	"hostlens/internal/version"
+)
+
+func TestUpgradeManagerOnNodeHello(t *testing.T) {
+	m := newUpgradeManager()
+	m.states["n1"] = &node.UpgradeStatus{
+		State:         "restarting",
+		TargetVersion: "0.3.0",
+		TargetSHA256:  "abc123",
+	}
+
+	m.onNodeHello("n1", tunnel.HelloPayload{
+		Version:      "0.3.0",
+		BinarySHA256: "abc123",
+	})
+	st := m.get("n1")
+	if st == nil || st.State != "success" {
+		t.Fatalf("expected success state, got %+v", st)
+	}
+
+	m.states["n2"] = &node.UpgradeStatus{
+		State:         "restarting",
+		TargetVersion: "0.3.0",
+		TargetSHA256:  "abc123",
+	}
+	m.onNodeHello("n2", tunnel.HelloPayload{
+		Version:      "0.2.2",
+		BinarySHA256: "oldhash",
+	})
+	st2 := m.get("n2")
+	if st2 == nil || st2.State != "failed" {
+		t.Fatalf("expected failed state on mismatch, got %+v", st2)
+	}
+}
+
+func TestEnrichNodeView(t *testing.T) {
+	cfg := config.Default()
+	cfg.BinariesDir = t.TempDir() // empty dir -> cross-arch missing
+	s := &Server{
+		cfg:      cfg,
+		upgrades: newUpgradeManager(),
+	}
+
+	// Same arch as hub, older version -> update available (version)
+	v1 := node.NodeView{
+		ID:           "node-same-arch",
+		Online:       true,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		AgentVersion: "0.2.2",
+	}
+	s.enrichNodeView(&v1)
+	if !v1.UpdateAvailable || v1.UpdateReason != "version" {
+		t.Fatalf("expected version update available, got %+v", v1)
+	}
+
+	// Same arch, same version, different binary hash -> update available (build)
+	v2 := node.NodeView{
+		ID:           "node-new-build",
+		Online:       true,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		AgentVersion: version.Version,
+		BinarySHA256: "different-build-hash",
+	}
+	s.enrichNodeView(&v2)
+	if !v2.UpdateAvailable || v2.UpdateReason != "build" {
+		t.Fatalf("expected build update available, got %+v", v2)
+	}
+
+	// Distro pretty OS string (overwritten by HostInfo) still resolves to linux/amd64
+	if runtime.GOOS == "linux" {
+		vDistro := node.NodeView{
+			ID:           "node-debian",
+			Online:       true,
+			OS:           "Debian GNU/Linux 12 (bookworm)",
+			Arch:         runtime.GOARCH,
+			AgentVersion: "0.2.1",
+		}
+		s.enrichNodeView(&vDistro)
+		if !vDistro.UpdateAvailable || vDistro.UpdateReason != "version" {
+			t.Fatalf("expected distro OS string to resolve to linux update available, got %+v", vDistro)
+		}
+	}
+
+	// Cross arch missing binary -> update_unavailable_reason set
+	otherArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		otherArch = "amd64"
+	}
+	v3 := node.NodeView{
+		ID:           "node-other-arch",
+		Online:       true,
+		OS:           runtime.GOOS,
+		Arch:         otherArch,
+		AgentVersion: "0.2.2",
+	}
+	s.enrichNodeView(&v3)
+	if v3.UpdateAvailable || v3.UpdateUnavailableReason == "" {
+		t.Fatalf("expected unavailable reason for missing cross-arch binary, got %+v", v3)
+	}
+}

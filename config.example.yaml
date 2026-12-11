@@ -1,0 +1,9 @@
+# HostLens 配置文件示例（复制为 config.yaml 并按需修改）
+listen: "0.0.0.0:3083"
+docker_socket: "/var/run/docker.sock"
+caddyfile: "/etc/caddy/Caddyfile"
+scan_dirs:
+  - "/srv"
+  - "/opt/apps"
+meta_file: "./data/meta.json"
+public_ip_url: "https://api.ipify.org"

@@ -1,0 +1,8 @@
+bin/
+dist-bins/
+data/
+config.yaml
+web/node_modules/
+*.tsbuildinfo
+internal/server/dist/*
+!internal/server/dist/.gitkeep

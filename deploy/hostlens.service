@@ -1,0 +1,15 @@
+[Unit]
+Description=HostLens - Local Host & Container Overview Dashboard
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/hostlens
+ExecStart=/opt/hostlens/bin/hostlens -config /opt/hostlens/config.yaml
+Restart=always
+RestartSec=3
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+[Install]
+WantedBy=multi-user.target

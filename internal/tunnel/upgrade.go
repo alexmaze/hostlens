@@ -1,0 +1,264 @@
+package tunnel
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"hostlens/internal/config"
+	"hostlens/internal/version"
+)
+
+// FileSHA256 computes the lowercase hex SHA256 digest of a file on disk.
+func FileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// SelfBinaryPath resolves the real path of the currently executing binary.
+func SelfBinaryPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved, nil
+	}
+	return exe, nil
+}
+
+// SelfBinarySHA256 returns the resolved executable path and its SHA256 hex digest.
+func SelfBinarySHA256() (string, string, error) {
+	exe, err := SelfBinaryPath()
+	if err != nil {
+		return "", "", err
+	}
+	sum, err := FileSHA256(exe)
+	if err != nil {
+		return exe, "", err
+	}
+	return exe, sum, nil
+}
+
+// buildAgentBinaryURL converts an agent's hub_url into the HTTP(S) binary download endpoint.
+func buildAgentBinaryURL(rawHubURL, goos, goarch string) (string, error) {
+	raw := strings.TrimSpace(rawHubURL)
+	if raw == "" {
+		return "", fmt.Errorf("agent.hub_url is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	case "http", "https":
+	default:
+		return "", fmt.Errorf("unsupported hub_url scheme: %s", u.Scheme)
+	}
+
+	basePath := strings.TrimRight(u.Path, "/")
+	basePath = strings.TrimSuffix(basePath, "/api/agent/connect")
+	u.Path = fmt.Sprintf("%s/api/agent/binary/%s/%s", basePath, goos, goarch)
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func performSelfUpgrade(ctx context.Context, cfg *config.Config, params AgentUpgradeParams) (*AgentUpgradeResult, error) {
+	exePath, err := SelfBinaryPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve executable path: %w", err)
+	}
+	downloadURL, err := buildAgentBinaryURL(cfg.Agent.HubURL, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return nil, fmt.Errorf("build download url: %w", err)
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.Agent.InsecureSkipVerify {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   2 * time.Minute,
+	}
+
+	actualSHA, detectedVer, err := downloadAndReplaceBinary(ctx, client, downloadURL, cfg.Agent.Token, exePath, params.ExpectedSHA256)
+	if err != nil {
+		return nil, err
+	}
+
+	newVer := params.TargetVersion
+	if detectedVer != "" {
+		newVer = detectedVer
+	}
+	return &AgentUpgradeResult{
+		Status:     "restarting",
+		OldVersion: version.Version,
+		NewVersion: newVer,
+		SHA256:     actualSHA,
+		BinaryPath: exePath,
+	}, nil
+}
+
+func downloadAndReplaceBinary(
+	ctx context.Context,
+	client *http.Client,
+	downloadURL, token, exePath, expectedSHA256 string,
+) (string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("create download request: %w", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("download binary: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return "", "", fmt.Errorf("download binary failed (HTTP %d): %s", resp.StatusCode, msg)
+	}
+
+	dir := filepath.Dir(exePath)
+	tmpFile, err := os.CreateTemp(dir, ".hostlens-upgrade-*.tmp")
+	if err != nil {
+		return "", "", fmt.Errorf("create temp binary in %s: %w", dir, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), resp.Body)
+	closeErr := tmpFile.Close()
+	if err != nil {
+		return "", "", fmt.Errorf("write downloaded binary: %w", err)
+	}
+	if closeErr != nil {
+		return "", "", fmt.Errorf("close temp binary: %w", closeErr)
+	}
+	if written == 0 {
+		return "", "", fmt.Errorf("downloaded binary is empty")
+	}
+
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != "" && actualSHA != exp {
+		return "", "", fmt.Errorf("sha256 mismatch: expected %s, got %s", exp, actualSHA)
+	}
+
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return "", "", fmt.Errorf("chmod temp binary: %w", err)
+	}
+
+	// Smoke test the downloaded binary before swapping
+	smokeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(smokeCtx, tmpPath, "-version").CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("binary smoke test (-version) failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	outStr := strings.TrimSpace(string(out))
+	if !strings.Contains(strings.ToLower(outStr), "hostlens") {
+		return "", "", fmt.Errorf("binary smoke test unexpected output: %q", outStr)
+	}
+	detectedVer := parseVersionOutput(outStr)
+
+	// Best-effort backup of existing binary to <exePath>.bak
+	if _, statErr := os.Stat(exePath); statErr == nil {
+		if err := copyFileAtomic(exePath, exePath+".bak", 0o755); err != nil {
+			return "", "", fmt.Errorf("backup current binary to %s.bak: %w", exePath, err)
+		}
+	}
+
+	// Atomic replace (safe on Linux even while old binary is running)
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		return "", "", fmt.Errorf("replace binary %s: %w", exePath, err)
+	}
+	cleanupTmp = false
+	return actualSHA, detectedVer, nil
+}
+
+func parseVersionOutput(out string) string {
+	// Expected format: "hostlens v0.3.0"
+	fields := strings.Fields(out)
+	for _, f := range fields {
+		if strings.HasPrefix(f, "v") && len(f) > 1 {
+			return strings.TrimPrefix(f, "v")
+		}
+	}
+	return ""
+}
+
+func copyFileAtomic(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".hostlens-bak-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
