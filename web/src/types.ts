@@ -5,6 +5,16 @@ export interface DiskInfo {
   used_percent: number
 }
 
+export interface DiskIOStats {
+  read_bytes_per_sec: number
+  write_bytes_per_sec: number
+}
+
+export interface NetIOStats {
+  rx_bytes_per_sec: number
+  tx_bytes_per_sec: number
+}
+
 export interface HostInfo {
   hostname: string
   os: string
@@ -22,6 +32,8 @@ export interface HostInfo {
   load15: number
   uptime_seconds: number
   disks: DiskInfo[]
+  disk_io?: DiskIOStats
+  net_io?: NetIOStats
   local_ips: string[]
   public_ip: string
   timestamp: string

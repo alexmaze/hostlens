@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -22,26 +23,38 @@ type DiskInfo struct {
 	UsedPercent float64 `json:"used_percent"`
 }
 
+type DiskIOStats struct {
+	ReadBytesPerSec  uint64 `json:"read_bytes_per_sec"`
+	WriteBytesPerSec uint64 `json:"write_bytes_per_sec"`
+}
+
+type NetIOStats struct {
+	RxBytesPerSec uint64 `json:"rx_bytes_per_sec"`
+	TxBytesPerSec uint64 `json:"tx_bytes_per_sec"`
+}
+
 type HostInfo struct {
-	Hostname      string     `json:"hostname"`
-	OS            string     `json:"os"`
-	Kernel        string     `json:"kernel"`
-	Arch          string     `json:"arch"`
-	CPUCores      int        `json:"cpu_cores"`
-	CPUPercent    float64    `json:"cpu_percent"`
-	MemTotalBytes uint64     `json:"mem_total_bytes"`
-	MemUsedBytes  uint64     `json:"mem_used_bytes"`
-	MemPercent    float64    `json:"mem_percent"`
-	SwapTotal     uint64     `json:"swap_total_bytes"`
-	SwapUsed      uint64     `json:"swap_used_bytes"`
-	Load1         float64    `json:"load1"`
-	Load5         float64    `json:"load5"`
-	Load15        float64    `json:"load15"`
-	UptimeSeconds float64    `json:"uptime_seconds"`
-	Disks         []DiskInfo `json:"disks"`
-	LocalIPs      []string   `json:"local_ips"`
-	PublicIP      string     `json:"public_ip"`
-	Timestamp     string     `json:"timestamp"`
+	Hostname      string       `json:"hostname"`
+	OS            string       `json:"os"`
+	Kernel        string       `json:"kernel"`
+	Arch          string       `json:"arch"`
+	CPUCores      int          `json:"cpu_cores"`
+	CPUPercent    float64      `json:"cpu_percent"`
+	MemTotalBytes uint64       `json:"mem_total_bytes"`
+	MemUsedBytes  uint64       `json:"mem_used_bytes"`
+	MemPercent    float64      `json:"mem_percent"`
+	SwapTotal     uint64       `json:"swap_total_bytes"`
+	SwapUsed      uint64       `json:"swap_used_bytes"`
+	Load1         float64      `json:"load1"`
+	Load5         float64      `json:"load5"`
+	Load15        float64      `json:"load15"`
+	UptimeSeconds float64      `json:"uptime_seconds"`
+	Disks         []DiskInfo   `json:"disks"`
+	DiskIO        *DiskIOStats `json:"disk_io,omitempty"`
+	NetIO         *NetIOStats  `json:"net_io,omitempty"`
+	LocalIPs      []string     `json:"local_ips"`
+	PublicIP      string       `json:"public_ip"`
+	Timestamp     string       `json:"timestamp"`
 }
 
 type HostCollector struct {
@@ -50,22 +63,47 @@ type HostCollector struct {
 	prevTotal   uint64
 	prevIdle    uint64
 	hasPrevCPU  bool
-	pubIP       string
-	pubIPAt     time.Time
+
+	prevDiskRead  uint64
+	prevDiskWrite uint64
+	prevDiskAt    time.Time
+	hasPrevDisk   bool
+
+	prevNetRx  uint64
+	prevNetTx  uint64
+	prevNetAt  time.Time
+	hasPrevNet bool
+
+	pubIP   string
+	pubIPAt time.Time
 }
 
 func NewHostCollector(publicIPURL string) *HostCollector {
 	hc := &HostCollector{publicIPURL: publicIPURL}
-	// Prime CPU counters
+	now := time.Now()
+	// Prime CPU, disk IO, and network counters
 	if total, idle, ok := readCPUStat(); ok {
 		hc.prevTotal = total
 		hc.prevIdle = idle
 		hc.hasPrevCPU = true
 	}
+	if r, w, ok := readDiskIOBytes(); ok {
+		hc.prevDiskRead = r
+		hc.prevDiskWrite = w
+		hc.prevDiskAt = now
+		hc.hasPrevDisk = true
+	}
+	if rx, tx, ok := readNetIOBytes(); ok {
+		hc.prevNetRx = rx
+		hc.prevNetTx = tx
+		hc.prevNetAt = now
+		hc.hasPrevNet = true
+	}
 	return hc
 }
 
 func (h *HostCollector) Collect(ctx context.Context) HostInfo {
+	now := time.Now()
 	hostname, _ := os.Hostname()
 	info := HostInfo{
 		Hostname:  hostname,
@@ -75,10 +113,12 @@ func (h *HostCollector) Collect(ctx context.Context) HostInfo {
 		CPUCores:  runtime.NumCPU(),
 		LocalIPs:  readLocalIPs(),
 		Disks:     readDisks(),
-		Timestamp: time.Now().Format(time.RFC3339),
+		Timestamp: now.Format(time.RFC3339),
 	}
 
 	info.CPUPercent = h.sampleCPU()
+	info.DiskIO = h.sampleDiskIO(now)
+	info.NetIO = h.sampleNetIO(now)
 	info.MemTotalBytes, info.MemUsedBytes, info.MemPercent, info.SwapTotal, info.SwapUsed = readMemInfo()
 	info.Load1, info.Load5, info.Load15 = readLoadAvg()
 	info.UptimeSeconds = readUptime()
@@ -311,4 +351,218 @@ func readKernelVersion() string {
 		return ""
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+const (
+	diskSectorBytes  = 512
+	minRateSampleGap = 100 * time.Millisecond
+)
+
+func (h *HostCollector) sampleDiskIO(now time.Time) *DiskIOStats {
+	readBytes, writeBytes, ok := readDiskIOBytes()
+	if !ok {
+		return nil
+	}
+	return h.computeDiskIORate(readBytes, writeBytes, now)
+}
+
+func (h *HostCollector) computeDiskIORate(readBytes, writeBytes uint64, now time.Time) *DiskIOStats {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.hasPrevDisk {
+		h.prevDiskRead = readBytes
+		h.prevDiskWrite = writeBytes
+		h.prevDiskAt = now
+		h.hasPrevDisk = true
+		return nil
+	}
+	dt := now.Sub(h.prevDiskAt)
+	if dt < minRateSampleGap {
+		return nil
+	}
+	var dr, dw uint64
+	if readBytes >= h.prevDiskRead {
+		dr = readBytes - h.prevDiskRead
+	}
+	if writeBytes >= h.prevDiskWrite {
+		dw = writeBytes - h.prevDiskWrite
+	}
+	h.prevDiskRead = readBytes
+	h.prevDiskWrite = writeBytes
+	h.prevDiskAt = now
+
+	sec := dt.Seconds()
+	return &DiskIOStats{
+		ReadBytesPerSec:  uint64(math.Round(float64(dr) / sec)),
+		WriteBytesPerSec: uint64(math.Round(float64(dw) / sec)),
+	}
+}
+
+func (h *HostCollector) sampleNetIO(now time.Time) *NetIOStats {
+	rxBytes, txBytes, ok := readNetIOBytes()
+	if !ok {
+		return nil
+	}
+	return h.computeNetIORate(rxBytes, txBytes, now)
+}
+
+func (h *HostCollector) computeNetIORate(rxBytes, txBytes uint64, now time.Time) *NetIOStats {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.hasPrevNet {
+		h.prevNetRx = rxBytes
+		h.prevNetTx = txBytes
+		h.prevNetAt = now
+		h.hasPrevNet = true
+		return nil
+	}
+	dt := now.Sub(h.prevNetAt)
+	if dt < minRateSampleGap {
+		return nil
+	}
+	var drx, dtx uint64
+	if rxBytes >= h.prevNetRx {
+		drx = rxBytes - h.prevNetRx
+	}
+	if txBytes >= h.prevNetTx {
+		dtx = txBytes - h.prevNetTx
+	}
+	h.prevNetRx = rxBytes
+	h.prevNetTx = txBytes
+	h.prevNetAt = now
+
+	sec := dt.Seconds()
+	return &NetIOStats{
+		RxBytesPerSec: uint64(math.Round(float64(drx) / sec)),
+		TxBytesPerSec: uint64(math.Round(float64(dtx) / sec)),
+	}
+}
+
+func readDiskIOBytes() (readBytes uint64, writeBytes uint64, ok bool) {
+	raw, err := os.ReadFile("/proc/diskstats")
+	if err != nil {
+		return 0, 0, false
+	}
+	return parseDiskStats(string(raw), listSysBlockDevices())
+}
+
+func listSysBlockDevices() map[string]bool {
+	entries, err := os.ReadDir("/sys/block")
+	if err != nil {
+		return nil
+	}
+	res := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		res[e.Name()] = true
+	}
+	return res
+}
+
+func isIncludedBlockDevice(name string, wholeDisks map[string]bool) bool {
+	if name == "" {
+		return false
+	}
+	// Exclude virtual, optical, device-mapper, and software-RAID devices to avoid
+	// noise or double-counting against underlying disks.
+	for _, prefix := range []string{"loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	// When /sys/block is available, only count top-level whole block devices (not partitions).
+	if len(wholeDisks) > 0 {
+		return wholeDisks[name]
+	}
+	// Fallback partition filter when /sys/block is unavailable.
+	if strings.HasPrefix(name, "nvme") || strings.HasPrefix(name, "mmcblk") {
+		if idx := strings.LastIndex(name, "p"); idx > 0 && idx < len(name)-1 {
+			if _, err := strconv.Atoi(name[idx+1:]); err == nil {
+				return false
+			}
+		}
+		return true
+	}
+	last := name[len(name)-1]
+	return last < '0' || last > '9'
+}
+
+func parseDiskStats(content string, wholeDisks map[string]bool) (readBytes uint64, writeBytes uint64, ok bool) {
+	var totalReadSectors, totalWriteSectors uint64
+	found := false
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		dev := fields[2]
+		if !isIncludedBlockDevice(dev, wholeDisks) {
+			continue
+		}
+		rSec, err1 := strconv.ParseUint(fields[5], 10, 64)
+		wSec, err2 := strconv.ParseUint(fields[9], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		totalReadSectors += rSec
+		totalWriteSectors += wSec
+		found = true
+	}
+	if !found {
+		return 0, 0, false
+	}
+	return totalReadSectors * diskSectorBytes, totalWriteSectors * diskSectorBytes, true
+}
+
+func readNetIOBytes() (rxBytes uint64, txBytes uint64, ok bool) {
+	raw, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return 0, 0, false
+	}
+	return parseNetDev(string(raw))
+}
+
+func isIncludedNetInterface(name string) bool {
+	if name == "" || name == "lo" || name == "docker0" {
+		return false
+	}
+	for _, prefix := range []string{
+		"veth", "br-", "virbr", "cni", "flannel", "cali",
+		"kube-ipvs", "cilium", "podman", "tun", "tap", "tailscale", "wg",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseNetDev(content string) (rxBytes uint64, txBytes uint64, ok bool) {
+	lines := strings.Split(content, "\n")
+	found := false
+	for i, line := range lines {
+		if i < 2 {
+			continue // skip 2 header lines
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		iface := strings.TrimSpace(parts[0])
+		if !isIncludedNetInterface(iface) {
+			continue
+		}
+		fields := strings.Fields(parts[1])
+		if len(fields) < 9 {
+			continue
+		}
+		rx, err1 := strconv.ParseUint(fields[0], 10, 64)
+		tx, err2 := strconv.ParseUint(fields[8], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		rxBytes += rx
+		txBytes += tx
+		found = true
+	}
+	return rxBytes, txBytes, found
 }

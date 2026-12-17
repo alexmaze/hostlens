@@ -365,6 +365,15 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[i]}`
 }
 
+export function formatBytesPerSec(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '0 B/s'
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s']
+  const i = Math.min(Math.floor(Math.log(bytesPerSec) / Math.log(1024)), units.length - 1)
+  const val = bytesPerSec / Math.pow(1024, i)
+  if (i === 0) return `${Math.round(val)} B/s`
+  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[i]}`
+}
+
 export function formatCPU(pct?: number): string {
   if (pct === undefined || pct === null || Number.isNaN(pct)) return '-'
   return `${pct >= 100 ? pct.toFixed(0) : pct.toFixed(1)}%`

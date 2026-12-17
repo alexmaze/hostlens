@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ArrowDownUp,
   ArrowUpCircle,
   Box,
   Check,
@@ -16,6 +17,7 @@ import {
   Layers,
   Loader2,
   MemoryStick,
+  Network,
   Plus,
   RefreshCw,
   Server,
@@ -23,7 +25,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { api, formatBytes, formatRelativeTime, formatUptime } from '../api'
+import { api, formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
 import type { NodeView } from '../types'
 
 interface NodesPageProps {
@@ -566,6 +568,40 @@ export function NodesPage({
                           percent={rootDisk.used_percent}
                           barColor="bg-amber-500"
                         />
+                      )}
+                      {(n.host.disk_io || n.host.net_io) && (
+                        <div className="pt-1.5 border-t border-zinc-100 dark:border-zinc-800/60 space-y-1">
+                          {n.host.disk_io && (
+                            <div
+                              className="flex items-center justify-between gap-2"
+                              title={`磁盘实时 IO · 读 ${formatBytesPerSec(n.host.disk_io.read_bytes_per_sec)} / 写 ${formatBytesPerSec(n.host.disk_io.write_bytes_per_sec)}`}
+                            >
+                              <span className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400 shrink-0">
+                                <ArrowDownUp className="w-3 h-3 text-violet-500" />
+                                <span>磁盘 IO</span>
+                              </span>
+                              <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
+                                读 {formatBytesPerSec(n.host.disk_io.read_bytes_per_sec)} · 写{' '}
+                                {formatBytesPerSec(n.host.disk_io.write_bytes_per_sec)}
+                              </span>
+                            </div>
+                          )}
+                          {n.host.net_io && (
+                            <div
+                              className="flex items-center justify-between gap-2"
+                              title={`网络实时流量 · 下行 ${formatBytesPerSec(n.host.net_io.rx_bytes_per_sec)} / 上行 ${formatBytesPerSec(n.host.net_io.tx_bytes_per_sec)}`}
+                            >
+                              <span className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400 shrink-0">
+                                <Network className="w-3 h-3 text-cyan-500" />
+                                <span>网络</span>
+                              </span>
+                              <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
+                                ↓ {formatBytesPerSec(n.host.net_io.rx_bytes_per_sec)} · ↑{' '}
+                                {formatBytesPerSec(n.host.net_io.tx_bytes_per_sec)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   ) : (

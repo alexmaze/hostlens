@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowDownUp,
   Cpu,
   HardDrive,
   MemoryStick,
   Menu,
   Moon,
+  Network,
   RefreshCw,
   Search,
   Server,
@@ -15,7 +17,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { formatBytes, formatRelativeTime, formatUptime } from '../api'
+import { formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
 import type { NavTab, NodeView } from '../types'
 
 const TAB_TITLES: Record<NavTab, string> = {
@@ -104,6 +106,24 @@ export function TopBar({
   const totalCores = nodes.reduce((acc, n) => acc + (n.host?.cpu_cores || 0), 0)
   const totalMem = nodes.reduce((acc, n) => acc + (n.host?.mem_total_bytes || 0), 0)
   const usedMem = nodes.reduce((acc, n) => acc + (n.host?.mem_used_bytes || 0), 0)
+  const hasClusterDiskIO = onlineNodes.some((n) => Boolean(n.host?.disk_io))
+  const clusterDiskRead = onlineNodes.reduce(
+    (acc, n) => acc + (n.host?.disk_io?.read_bytes_per_sec || 0),
+    0
+  )
+  const clusterDiskWrite = onlineNodes.reduce(
+    (acc, n) => acc + (n.host?.disk_io?.write_bytes_per_sec || 0),
+    0
+  )
+  const hasClusterNetIO = onlineNodes.some((n) => Boolean(n.host?.net_io))
+  const clusterNetRx = onlineNodes.reduce(
+    (acc, n) => acc + (n.host?.net_io?.rx_bytes_per_sec || 0),
+    0
+  )
+  const clusterNetTx = onlineNodes.reduce(
+    (acc, n) => acc + (n.host?.net_io?.tx_bytes_per_sec || 0),
+    0
+  )
 
   const renderMetrics = (compact: boolean) =>
     selectedNode ? (
@@ -155,6 +175,40 @@ export function TopBar({
                 {compact
                   ? `${rootDisk.used_percent.toFixed(0)}%`
                   : `${formatBytes(rootDisk.used_bytes)} / ${formatBytes(rootDisk.total_bytes)} (${rootDisk.used_percent.toFixed(0)}%)`}
+              </span>
+            </div>
+          </>
+        )}
+
+        {host?.disk_io && (
+          <>
+            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+            <div
+              className="flex items-center gap-1.5 shrink-0"
+              title={`磁盘实时 IO · 读 ${formatBytesPerSec(host.disk_io.read_bytes_per_sec)} / 写 ${formatBytesPerSec(host.disk_io.write_bytes_per_sec)}`}
+            >
+              <ArrowDownUp className="w-3.5 h-3.5 text-violet-500" />
+              <span className="text-zinc-400 dark:text-zinc-500">IO</span>
+              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                读 {formatBytesPerSec(host.disk_io.read_bytes_per_sec)} · 写{' '}
+                {formatBytesPerSec(host.disk_io.write_bytes_per_sec)}
+              </span>
+            </div>
+          </>
+        )}
+
+        {host?.net_io && (
+          <>
+            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+            <div
+              className="flex items-center gap-1.5 shrink-0"
+              title={`网络实时流量 · 下行 ${formatBytesPerSec(host.net_io.rx_bytes_per_sec)} / 上行 ${formatBytesPerSec(host.net_io.tx_bytes_per_sec)}`}
+            >
+              <Network className="w-3.5 h-3.5 text-cyan-500" />
+              <span className="text-zinc-400 dark:text-zinc-500">网络</span>
+              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                ↓{formatBytesPerSec(host.net_io.rx_bytes_per_sec)} ↑
+                {formatBytesPerSec(host.net_io.tx_bytes_per_sec)}
               </span>
             </div>
           </>
@@ -214,6 +268,38 @@ export function TopBar({
               <span className="text-zinc-400 dark:text-zinc-500">总内存</span>
               <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
                 {formatBytes(usedMem)} / {formatBytes(totalMem)}
+              </span>
+            </div>
+          </>
+        )}
+
+        {hasClusterDiskIO && (
+          <>
+            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+            <div
+              className="flex items-center gap-1.5 shrink-0"
+              title={`在线节点总磁盘 IO · 读 ${formatBytesPerSec(clusterDiskRead)} / 写 ${formatBytesPerSec(clusterDiskWrite)}`}
+            >
+              <ArrowDownUp className="w-3.5 h-3.5 text-violet-500" />
+              <span className="text-zinc-400 dark:text-zinc-500">总 IO</span>
+              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                读 {formatBytesPerSec(clusterDiskRead)} · 写 {formatBytesPerSec(clusterDiskWrite)}
+              </span>
+            </div>
+          </>
+        )}
+
+        {hasClusterNetIO && (
+          <>
+            <div className="w-px h-3.5 bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+            <div
+              className="flex items-center gap-1.5 shrink-0"
+              title={`在线节点总网络流量 · 下行 ${formatBytesPerSec(clusterNetRx)} / 上行 ${formatBytesPerSec(clusterNetTx)}`}
+            >
+              <Network className="w-3.5 h-3.5 text-cyan-500" />
+              <span className="text-zinc-400 dark:text-zinc-500">总网络</span>
+              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                ↓{formatBytesPerSec(clusterNetRx)} ↑{formatBytesPerSec(clusterNetTx)}
               </span>
             </div>
           </>
