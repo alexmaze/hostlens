@@ -33,15 +33,27 @@ function parseArgs(argv) {
   return args
 }
 
-function verifySecret(keyBuf, acc) {
+function reencryptSecret(keyBuf, acc) {
+  // Old dnsit used account.id as AAD; HostLens uses `${account.id}:${account.access_key_id}` as AAD.
   const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, Buffer.from(acc.secret_iv, 'base64'))
-  decipher.setAAD(Buffer.from(`${acc.id}:${acc.access_key_id}`, 'utf8'))
+  decipher.setAAD(Buffer.from(acc.id, 'utf8'))
   decipher.setAuthTag(Buffer.from(acc.secret_tag, 'base64'))
   const plain = Buffer.concat([
     decipher.update(Buffer.from(acc.secret_cipher, 'base64')),
     decipher.final(),
   ]).toString('utf8')
   if (!plain) throw new Error('解密结果为空')
+
+  const iv = crypto.randomBytes(12)
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv)
+  cipher.setAAD(Buffer.from(`${acc.id}:${acc.access_key_id}`, 'utf8'))
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
+  return {
+    cipher: enc.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    key_version: acc.key_version || 1,
+  }
 }
 
 function writeJson(filePath, data) {
@@ -76,18 +88,13 @@ function main() {
   // 1. Accounts
   const rawAccounts = db.prepare('SELECT * FROM accounts').all()
   const accounts = rawAccounts.map((a) => {
-    verifySecret(keyBuf, a)
+    const sealed = reencryptSecret(keyBuf, a)
     return {
       id: a.id,
       provider: a.provider,
       name: a.name,
       access_key_id: a.access_key_id,
-      secret: {
-        cipher: a.secret_cipher,
-        iv: a.secret_iv,
-        tag: a.secret_tag,
-        key_version: a.key_version || 1,
-      },
+      secret: sealed,
       readonly: Boolean(a.is_readonly),
       status: a.status || 'unverified',
       last_verified_at: a.last_verified_at || undefined,
