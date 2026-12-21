@@ -53,6 +53,35 @@ type TerminalConfig struct {
 	MaxSessions        int    `yaml:"max_sessions,omitempty"`
 }
 
+type DNSConfig struct {
+	Readonly       bool   `yaml:"readonly,omitempty"`
+	RecordCacheTTL int    `yaml:"record_cache_ttl,omitempty"`
+	AliyunQPS      int    `yaml:"aliyun_qps,omitempty"`
+	TencentQPS     int    `yaml:"tencent_qps,omitempty"`
+	MasterKey      string `yaml:"master_key,omitempty"`
+}
+
+func (d DNSConfig) EffectiveRecordCacheTTL() int {
+	if d.RecordCacheTTL <= 0 {
+		return 120
+	}
+	return d.RecordCacheTTL
+}
+
+func (d DNSConfig) EffectiveAliyunQPS() int {
+	if d.AliyunQPS <= 0 {
+		return 5
+	}
+	return d.AliyunQPS
+}
+
+func (d DNSConfig) EffectiveTencentQPS() int {
+	if d.TencentQPS <= 0 {
+		return 10
+	}
+	return d.TencentQPS
+}
+
 func (t TerminalConfig) IsEnabled() bool {
 	if t.Enabled == nil {
 		return true
@@ -92,6 +121,7 @@ type Config struct {
 	Auth           AuthConfig        `yaml:"auth"`
 	FileManager    FileManagerConfig `yaml:"file_manager,omitempty"`
 	Terminal       TerminalConfig    `yaml:"terminal,omitempty"`
+	DNS            DNSConfig         `yaml:"dns,omitempty"`
 }
 
 var DefaultTrustedProxies = []string{
@@ -312,6 +342,12 @@ func ValidateYAML(content string, expectedMode string) (*Config, error) {
 	}
 	if parsed.FileManager.MaxUploadMB < 0 {
 		return nil, errors.New("file_manager.max_upload_mb 不能为负数")
+	}
+	if parsed.DNS.RecordCacheTTL < 0 {
+		return nil, errors.New("dns.record_cache_ttl 不能为负数")
+	}
+	if parsed.DNS.AliyunQPS < 0 || parsed.DNS.TencentQPS < 0 {
+		return nil, errors.New("dns QPS 配置不能为负数")
 	}
 	for _, rawProxy := range parsed.TrustedProxies {
 		entry := strings.TrimSpace(rawProxy)

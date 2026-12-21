@@ -24,6 +24,7 @@ import (
 	"hostlens/internal/auth"
 	"hostlens/internal/collector"
 	"hostlens/internal/config"
+	"hostlens/internal/dns"
 	"hostlens/internal/filemgr"
 	"hostlens/internal/meta"
 	"hostlens/internal/node"
@@ -58,6 +59,7 @@ type Server struct {
 	files               *filemgr.Manager
 	transfers           *transferBroker
 	term                *terminal.Manager
+	dns                 *dns.Service
 
 	localSnapMu    sync.RWMutex
 	localSnapCache collector.Snapshot
@@ -98,6 +100,11 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		term:                terminal.NewManager(cfg.Terminal, cfg.DockerSocket),
 		viewerIdleTimeout:   60 * time.Second,
 		localModeCh:         make(chan bool, 4),
+	}
+	if dnsSvc, derr := dns.NewService(cfg.DataDir, cfg.DNS, nodeStore.ListViews); derr != nil {
+		log.Printf("[server] warning: init dns service failed: %v", derr)
+	} else {
+		s.dns = dnsSvc
 	}
 	s.hub.SetOnHello(s.upgrades.onNodeHello)
 
@@ -313,6 +320,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Aggregated / flexible snapshot endpoint (?node=all|<id>&refresh=1)
 	mux.HandleFunc("GET /api/snapshot", s.handleSnapshot)
+
+	// Cloud DNS management endpoints
+	s.registerDNSRoutes(mux)
 
 	// Legacy single-node routes (default to local node)
 	mux.HandleFunc("GET /api/host", s.handleLegacyHost)

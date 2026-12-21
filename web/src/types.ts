@@ -411,7 +411,15 @@ export interface AuthAuditEvent {
   detail?: string
 }
 
-export type NavTab = 'nodes' | 'overview' | 'domains' | 'containers' | 'host' | 'cron' | 'files'
+export type NavTab =
+  | 'nodes'
+  | 'overview'
+  | 'domains'
+  | 'dns'
+  | 'containers'
+  | 'host'
+  | 'cron'
+  | 'files'
 
 export type TerminalKind = 'host' | 'container'
 export type TerminalStatus = 'connecting' | 'connected' | 'closed' | 'error'

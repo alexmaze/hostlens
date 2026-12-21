@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react'
-import { Code2, ExternalLink, Globe, Lock, Server, ShieldOff } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Cloud, Code2, ExternalLink, Globe, Lock, Server, ShieldOff } from 'lucide-react'
 import { domainURL } from '../api'
+import { dnsApi, providerLabel } from '../dns/api'
+import type { DnsDomainResolution } from '../dns/types'
 import type { DomainRoute, ProjectSummary } from '../types'
 
 interface DomainsPageProps {
@@ -10,6 +12,7 @@ interface DomainsPageProps {
   showNodeBadge?: boolean
   onSelectProject: (p: ProjectSummary) => void
   onSelectNode?: (nodeId: string) => void
+  onOpenDnsZone?: (zoneId: string) => void
 }
 
 export function DomainsPage({
@@ -19,8 +22,22 @@ export function DomainsPage({
   showNodeBadge = false,
   onSelectProject,
   onSelectNode,
+  onOpenDnsZone,
 }: DomainsPageProps) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [dnsMap, setDnsMap] = useState<Record<string, DnsDomainResolution>>({})
+
+  useEffect(() => {
+    const allNames = Array.from(new Set(domains.flatMap((d) => d.domains)))
+    if (allNames.length === 0) {
+      setDnsMap({})
+      return
+    }
+    dnsApi
+      .getDomainResolutions(allNames)
+      .then((res) => setDnsMap(res || {}))
+      .catch(() => {})
+  }, [domains])
 
   const projectById = useMemo(() => {
     const m = new Map<string, ProjectSummary>()
@@ -208,19 +225,38 @@ export function DomainsPage({
                       )}
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="flex flex-col items-start gap-1">
-                          {d.domains.map((dom) => (
-                            <a
-                              key={dom}
-                              href={domainURL(dom)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap"
-                            >
-                              <Globe className="w-3.5 h-3.5 shrink-0" />
-                              <span>{dom}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
-                            </a>
-                          ))}
+                          {d.domains.map((dom) => {
+                            const dnsInfo = dnsMap[dom.trim().toLowerCase().replace(/\.$/, '')]
+                            return (
+                              <div key={dom} className="flex items-center gap-1.5 flex-wrap">
+                                <a
+                                  href={domainURL(dom)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap"
+                                >
+                                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{dom}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                                </a>
+                                {dnsInfo && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenDnsZone?.(dnsInfo.zoneId)}
+                                    title={`${providerLabel(dnsInfo.provider)} 云解析：${dnsInfo.records.join(' / ')}`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                                      dnsInfo.hasDrift
+                                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                        : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25'
+                                    }`}
+                                  >
+                                    <Cloud className="w-2.5 h-2.5" />
+                                    <span>{dnsInfo.records[0]}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })}
                         </div>
                       </td>
                       <td className="py-3 px-3.5 whitespace-nowrap">

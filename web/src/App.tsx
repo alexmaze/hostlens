@@ -3,6 +3,7 @@ import { api, setUnauthorizedHandler } from './api'
 import { AuthGate } from './components/AuthGate'
 import { ContainersPage } from './components/ContainersPage'
 import { CronPage } from './components/CronPage'
+import { DnsPage } from './components/dns/DnsPage'
 import { DomainsPage } from './components/DomainsPage'
 import { FilesPage } from './components/FilesPage'
 import { HostServicesPage } from './components/HostServicesPage'
@@ -44,6 +45,7 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('overview')
   const [drawerContainerId, setDrawerContainerId] = useState<string | undefined>(undefined)
   const [filesInitialPath, setFilesInitialPath] = useState<string | undefined>(undefined)
+  const [dnsInitialZoneId, setDnsInitialZoneId] = useState<string | null>(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   // Global bottom terminal drawer state
@@ -407,6 +409,21 @@ export default function App() {
                 showNodeBadge={showNodeBadge}
                 onSelectProject={handleSelectProject}
                 onSelectNode={(id) => handleSelectNode(id, false)}
+                onOpenDnsZone={(zoneId) => {
+                  setDnsInitialZoneId(zoneId)
+                  setActiveTab('dns')
+                }}
+              />
+            )}
+            {activeTab === 'dns' && (
+              <DnsPage
+                search={search}
+                caddyDomains={snapshot.domains}
+                projects={snapshot.projects}
+                initialZoneId={dnsInitialZoneId}
+                onClearInitialZone={() => setDnsInitialZoneId(null)}
+                onSelectProject={handleSelectProject}
+                onSelectNode={(id) => handleSelectNode(id, true)}
               />
             )}
             {activeTab === 'containers' && (

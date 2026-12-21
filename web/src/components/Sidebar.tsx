@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import {
   Box,
   Clock,
+  Cloud,
   FolderOpen,
   Globe,
   HardDrive,
@@ -72,6 +73,7 @@ export function Sidebar({
     },
     { id: 'overview', label: '服务全景', icon: LayoutGrid, badge: String(counts.projects) },
     { id: 'domains', label: '域名与反代', icon: Globe, badge: String(counts.domains) },
+    { id: 'dns', label: '云解析 DNS', icon: Cloud },
     {
       id: 'containers',
       label: '全部容器',
