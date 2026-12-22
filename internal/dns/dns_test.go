@@ -290,4 +290,10 @@ func TestServiceUnifiedHostsDriftAndRollout(t *testing.T) {
 	if info, ok := resMap["app.example.com"]; !ok || len(info.Records) != 1 {
 		t.Fatalf("expected DomainResolutions match, got %+v", resMap)
 	}
+
+	// Verify CNAME targets list includes app.example.com with bound host summary
+	targets := svc.ListCnameTargets()
+	if len(targets) != 1 || targets[0].FQDN != "app.example.com" || !strings.Contains(targets[0].Summary, "HK Server") {
+		t.Fatalf("unexpected ListCnameTargets: %+v", targets)
+	}
 }

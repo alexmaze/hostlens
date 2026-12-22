@@ -50,10 +50,11 @@ func (s *Server) registerDNSRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dns/host-links/suggestions", s.handleDNSHostMatchSuggestions)
 	mux.HandleFunc("POST /api/dns/host-links/bind", s.handleDNSBindHostMatches)
 
-	// Search, Audit, Caddy Linkage
+	// Search, Audit, Caddy Linkage, CNAME Targets
 	mux.HandleFunc("GET /api/dns/search", s.handleDNSSearch)
 	mux.HandleFunc("GET /api/dns/audit", s.handleDNSAudit)
 	mux.HandleFunc("POST /api/dns/resolutions", s.handleDNSResolutions)
+	mux.HandleFunc("GET /api/dns/targets", s.handleDNSTargets)
 }
 
 func (s *Server) ensureDNS(w http.ResponseWriter) bool {
@@ -581,4 +582,11 @@ func (s *Server) handleDNSResolutions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": s.dns.DomainResolutions(body.Domains)})
+}
+
+func (s *Server) handleDNSTargets(w http.ResponseWriter, r *http.Request) {
+	if !s.ensureDNS(w) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": s.dns.ListCnameTargets()})
 }

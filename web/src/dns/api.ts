@@ -2,6 +2,7 @@ import { APIError } from '../api'
 import type {
   DnsAccount,
   DnsAuditEntry,
+  DnsCnameTarget,
   DnsDomainResolution,
   DnsHost,
   DnsHostImportRow,
@@ -270,6 +271,7 @@ export const dnsApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ domains }),
     }),
+  listCnameTargets: () => dnsFetch<DnsCnameTarget[]>('/api/dns/targets'),
 }
 
 export function providerLabel(p: ProviderKind): string {

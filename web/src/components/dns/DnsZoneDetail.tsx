@@ -25,6 +25,7 @@ import {
 import { dnsApi, providerLabel } from '../../dns/api'
 import { buildZoneTree, type TreeNode } from '../../dns/tree'
 import type {
+  DnsCnameTarget,
   DnsHost,
   DnsHostLookupHit,
   DnsHttpsCheckResult,
@@ -34,6 +35,7 @@ import type {
   DnsZoneRecordsResponse,
 } from '../../dns/types'
 import type { DomainRoute, ProjectSummary } from '../../types'
+import { RecordValueCombobox, type ComboboxOption } from './RecordValueCombobox'
 
 interface DnsZoneDetailProps {
   zoneId: string
@@ -72,8 +74,9 @@ export function DnsZoneDetail({
   const [httpsResults, setHttpsResults] = useState<Record<string, DnsHttpsCheckResult>>({})
   const [checkingHttps, setCheckingHttps] = useState(false)
 
-  // Hosts, lines & record types for editor
+  // Hosts, CNAME targets, lines & record types for editor
   const [hosts, setHosts] = useState<DnsHost[]>([])
+  const [cnameTargets, setCnameTargets] = useState<DnsCnameTarget[]>([])
   const [lines, setLines] = useState<DnsLineOption[]>([])
   const [recordTypes, setRecordTypes] = useState<string[]>(DEFAULT_RECORD_TYPES)
 
@@ -117,6 +120,7 @@ export function DnsZoneDetail({
     load(false)
     setHttpsResults({})
     dnsApi.listHosts().then(setHosts).catch(() => {})
+    dnsApi.listCnameTargets().then(setCnameTargets).catch(() => {})
     dnsApi.getZoneLines(zoneId).then(setLines).catch(() => {})
     dnsApi
       .getZoneRecordTypes(zoneId)
@@ -258,28 +262,91 @@ export function DnsZoneDetail({
   const hostOptions = useMemo(() => {
     const wantVer = recType === 'A' ? 4 : recType === 'AAAA' ? 6 : 0
     if (!wantVer) return []
-    const opts: Array<{
-      addressId: string
-      label: string
-      ip: string
-      hostName: string
-      source: string
-    }> = []
+    const opts: ComboboxOption[] = []
     for (const h of hosts) {
       for (const a of h.addresses) {
         if (a.version === wantVer) {
           opts.push({
-            addressId: a.id,
-            ip: a.ip,
-            hostName: h.name,
-            source: h.source === 'node' ? '节点' : '外部',
-            label: `${h.name} (${h.source === 'node' ? '节点' : '外部'}) — ${a.ip}`,
+            id: a.id,
+            group: h.source === 'node' ? 'HostLens 节点' : '外部主机',
+            label: h.name,
+            value: a.ip,
+            sublabel: `${a.ip} · ${a.scope === 'PUBLIC' ? '公网' : '内网'}`,
+            icon: h.source === 'node' ? 'node' : 'custom',
+            searchText: `${h.name} ${a.ip} ${h.remark || ''} ${(h.tags || []).join(' ')}`,
           })
         }
       }
     }
     return opts
   }, [hosts, recType])
+
+  const selectedHostOption = useMemo(
+    () => hostOptions.find((o) => o.id === selectedAddrId) || null,
+    [hostOptions, selectedAddrId]
+  )
+
+  const cnameOptions = useMemo(() => {
+    if (recType !== 'CNAME') return []
+    const zoneName = (data?.zone.name || '').trim().toLowerCase().replace(/\.$/, '')
+    const rr = recName.trim().toLowerCase().replace(/\.$/, '')
+    const selfFqdn = !zoneName ? '' : !rr || rr === '@' ? zoneName : `${rr}.${zoneName}`
+
+    // Merge current zone's live records with global cached targets so newly added records appear immediately
+    const map = new Map<string, DnsCnameTarget>()
+    for (const t of cnameTargets) {
+      map.set(t.fqdn.toLowerCase(), t)
+    }
+    if (data) {
+      const localAgg = new Map<string, { types: Set<string>; summaries: string[] }>()
+      for (const r of data.records) {
+        const typ = r.type.toUpperCase()
+        if (typ !== 'A' && typ !== 'AAAA' && typ !== 'CNAME') continue
+        const fqdn = r.fqdn.trim().toLowerCase().replace(/\.$/, '')
+        if (!fqdn || fqdn.includes('*')) continue
+        let entry = localAgg.get(fqdn)
+        if (!entry) {
+          entry = { types: new Set(), summaries: [] }
+          localAgg.set(fqdn, entry)
+        }
+        entry.types.add(typ)
+        if (entry.summaries.length < 2) {
+          entry.summaries.push(
+            r.host?.hostName ? `${typ} · ${r.host.hostName} ${r.value}` : `${typ} · ${r.value}`
+          )
+        }
+      }
+      for (const [fqdn, info] of localAgg.entries()) {
+        map.set(fqdn, {
+          fqdn,
+          zoneId: data.zone.id,
+          zoneName: data.zone.name,
+          types: Array.from(info.types),
+          summary: info.summaries.join(' / '),
+        })
+      }
+    }
+
+    const sameZone: ComboboxOption[] = []
+    const otherZones: ComboboxOption[] = []
+    for (const item of map.values()) {
+      if (selfFqdn && item.fqdn.toLowerCase() === selfFqdn) continue
+      const opt: ComboboxOption = {
+        id: `${item.zoneId}:${item.fqdn}`,
+        group: item.zoneId === zoneId ? '当前域名内' : '其他已接入域名',
+        label: item.fqdn,
+        value: item.fqdn,
+        sublabel: item.summary,
+        icon: 'domain',
+        searchText: `${item.fqdn} ${item.zoneName} ${item.summary}`,
+      }
+      if (item.zoneId === zoneId) sameZone.push(opt)
+      else otherZones.push(opt)
+    }
+    sameZone.sort((a, b) => a.label.localeCompare(b.label))
+    otherZones.sort((a, b) => a.label.localeCompare(b.label))
+    return [...sameZone, ...otherZones]
+  }, [recType, recName, data, cnameTargets, zoneId])
 
   const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -749,60 +816,75 @@ export function DnsZoneDetail({
                 </div>
               </div>
 
-              {(recType === 'A' || recType === 'AAAA') && hostOptions.length > 0 && (
-                <div>
-                  <label className="block text-zinc-500 mb-1">
-                    绑定主机（可选，选择后自动填入 IP 并追踪漂移）
-                  </label>
-                  <select
-                    value={selectedAddrId}
-                    onChange={(e) => {
-                      const id = e.target.value
-                      setSelectedAddrId(id)
-                      const opt = hostOptions.find((o) => o.addressId === id)
-                      if (opt) setRecValue(opt.ip)
-                    }}
-                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5"
-                  >
-                    <option value="">不绑定主机（手动填写记录值）</option>
-                    {hostOptions.map((o) => (
-                      <option key={o.addressId} value={o.addressId}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
               <div>
-                <label className="block text-zinc-500 mb-1">记录值</label>
-                <input
-                  required
-                  readOnly={Boolean(selectedAddrId)}
-                  value={recValue}
-                  onChange={(e) => setRecValue(e.target.value)}
-                  placeholder={recType === 'CNAME' ? 'target.example.com' : '1.2.3.4'}
-                  className={`w-full rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 font-mono ${
-                    selectedAddrId ? 'bg-zinc-100 dark:bg-zinc-800/60 text-zinc-500' : 'bg-transparent'
-                  }`}
-                />
-                {!selectedAddrId && ipLookupHits.length > 0 && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-indigo-600 dark:text-indigo-400">
-                    <span>检测到匹配主机：</span>
-                    {ipLookupHits.map((h) => (
-                      <button
-                        key={h.addressId}
-                        type="button"
-                        onClick={() => {
-                          setSelectedAddrId(h.addressId)
-                          setRecValue(h.ip)
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 cursor-pointer"
-                      >
-                        绑定 {h.hostName}
-                      </button>
-                    ))}
-                  </div>
+                <label className="block text-zinc-500 mb-1">
+                  {recType === 'CNAME'
+                    ? '目标域名（下拉选择内部域名，或直接输入外部域名）'
+                    : recType === 'A' || recType === 'AAAA'
+                      ? '记录值 / 绑定主机（下拉选择主机自动绑定，或直接输入 IP）'
+                      : '记录值'}
+                </label>
+
+                {recType === 'CNAME' ? (
+                  <RecordValueCombobox
+                    required
+                    value={recValue}
+                    onChangeValue={setRecValue}
+                    options={cnameOptions}
+                    onSelectOption={(opt) => setRecValue(opt.value)}
+                    placeholder="点击选择内部域名，或直接输入如 cdn.example.com"
+                    emptyText="没有匹配的内部域名，直接输入外部目标域名即可"
+                    customHintPrefix="使用外部目标："
+                  />
+                ) : recType === 'A' || recType === 'AAAA' ? (
+                  <>
+                    <RecordValueCombobox
+                      required
+                      value={recValue}
+                      onChangeValue={setRecValue}
+                      options={hostOptions}
+                      selectedId={selectedAddrId || undefined}
+                      onSelectOption={(opt) => {
+                        setSelectedAddrId(opt.id)
+                        setRecValue(opt.value)
+                      }}
+                      boundLabel={selectedHostOption ? `已绑定: ${selectedHostOption.label}` : undefined}
+                      onClearBound={() => setSelectedAddrId('')}
+                      placeholder={
+                        recType === 'AAAA'
+                          ? '选择主机或直接输入 IPv6 地址'
+                          : '选择主机或直接输入 IPv4 地址（如 1.2.3.4）'
+                      }
+                      emptyText="没有匹配的主机，可直接输入 IP 地址"
+                      customHintPrefix="手动使用 IP："
+                    />
+                    {!selectedAddrId && ipLookupHits.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-indigo-600 dark:text-indigo-400">
+                        <span>检测到匹配主机：</span>
+                        {ipLookupHits.map((h) => (
+                          <button
+                            key={h.addressId}
+                            type="button"
+                            onClick={() => {
+                              setSelectedAddrId(h.addressId)
+                              setRecValue(h.ip)
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 cursor-pointer"
+                          >
+                            绑定 {h.hostName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <input
+                    required
+                    value={recValue}
+                    onChange={(e) => setRecValue(e.target.value)}
+                    placeholder="输入记录值"
+                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent px-3 py-1.5 font-mono"
+                  />
                 )}
               </div>
 

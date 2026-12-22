@@ -269,3 +269,11 @@ export interface DnsDomainResolution {
   hasDrift: boolean
   allActive: boolean
 }
+
+export interface DnsCnameTarget {
+  fqdn: string
+  zoneId: string
+  zoneName: string
+  types: string[]
+  summary: string
+}

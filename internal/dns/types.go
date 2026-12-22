@@ -406,6 +406,14 @@ type DomainResolutionInfo struct {
 	AllActive bool         `json:"allActive"`
 }
 
+type CnameTargetOption struct {
+	FQDN     string   `json:"fqdn"`
+	ZoneID   string   `json:"zoneId"`
+	ZoneName string   `json:"zoneName"`
+	Types    []string `json:"types"`
+	Summary  string   `json:"summary"`
+}
+
 type APIError struct {
 	HTTPStatus   int    `json:"-"`
 	Code         string `json:"code"`

@@ -1910,6 +1910,71 @@ func (s *Service) ListAudit(zoneID, accountID string, page, pageSize int) ([]Aud
 	return s.store.ListAudit(zoneID, accountID, page, pageSize)
 }
 
+func (s *Service) ListCnameTargets() []CnameTargetOption {
+	type agg struct {
+		fqdn     string
+		zoneID   string
+		zoneName string
+		typeSet  map[string]bool
+		summaries []string
+	}
+	byFQDN := make(map[string]*agg)
+	for _, z := range s.store.ListZones("") {
+		decs, _, _ := s.decorateRecords(z, s.store.ListRecords(z.ID))
+		for _, r := range decs {
+			t := strings.ToUpper(r.Type)
+			if t != "A" && t != "AAAA" && t != "CNAME" {
+				continue
+			}
+			fqdn := NormalizeFQDN(r.FQDN)
+			if fqdn == "" || strings.HasPrefix(fqdn, "*.") || strings.Contains(fqdn, "*") {
+				continue
+			}
+			item, ok := byFQDN[fqdn]
+			if !ok {
+				item = &agg{
+					fqdn:     fqdn,
+					zoneID:   z.ID,
+					zoneName: z.Name,
+					typeSet:  make(map[string]bool),
+				}
+				byFQDN[fqdn] = item
+			}
+			item.typeSet[t] = true
+			if len(item.summaries) < 2 {
+				if r.Host != nil && r.Host.HostName != "" {
+					item.summaries = append(item.summaries, fmt.Sprintf("%s · %s %s", t, r.Host.HostName, r.Value))
+				} else {
+					item.summaries = append(item.summaries, fmt.Sprintf("%s · %s", t, r.Value))
+				}
+			}
+		}
+	}
+
+	out := make([]CnameTargetOption, 0, len(byFQDN))
+	for _, item := range byFQDN {
+		types := make([]string, 0, len(item.typeSet))
+		for t := range item.typeSet {
+			types = append(types, t)
+		}
+		sort.Strings(types)
+		out = append(out, CnameTargetOption{
+			FQDN:     item.fqdn,
+			ZoneID:   item.zoneID,
+			ZoneName: item.zoneName,
+			Types:    types,
+			Summary:  strings.Join(item.summaries, " / "),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ZoneName != out[j].ZoneName {
+			return out[i].ZoneName < out[j].ZoneName
+		}
+		return out[i].FQDN < out[j].FQDN
+	})
+	return out
+}
+
 func (s *Service) DomainResolutions(domains []string) map[string]DomainResolutionInfo {
 	out := make(map[string]DomainResolutionInfo)
 	if len(domains) == 0 {
