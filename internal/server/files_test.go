@@ -27,6 +27,8 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	remoteRoot := t.TempDir()
 
 	cfg := config.Default()
+	disabled := false
+	cfg.LocalNode.Enabled = &disabled
 	cfg.DataDir = dataDir
 	cfg.MetaFile = filepath.Join(dataDir, "meta.json")
 	cfg.FileManager.AllowedRoots = []string{localRoot}
@@ -37,6 +39,9 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	}
 	nodeStore, err := node.NewStore(dataDir)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeStore.EnsureLocalNode("local", "Local Hub", "default", "0.5.0", "linux", "amd64", "test-host"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -125,6 +125,12 @@ type Store struct {
 	nodes   map[string]*NodeRecord
 	online  map[string]bool
 	cache   map[string]*nodeDiskCache
+	saveWG  sync.WaitGroup
+}
+
+// Wait blocks until all in-flight asynchronous snapshot cache writes finish.
+func (s *Store) Wait() {
+	s.saveWG.Wait()
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -495,7 +501,11 @@ func (s *Store) UpdateSnapshot(id string, snap collector.Snapshot) {
 	diskCopy := *dc
 	s.mu.Unlock()
 
-	go s.saveCacheAsync(id, diskCopy)
+	s.saveWG.Add(1)
+	go func() {
+		defer s.saveWG.Done()
+		s.saveCacheAsync(id, diskCopy)
+	}()
 }
 
 func (s *Store) GetCachedHost(id string) (*collector.HostInfo, bool) {

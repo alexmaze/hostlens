@@ -140,6 +140,9 @@ func (s *Server) Close() {
 	if s.stopLocal != nil {
 		s.stopLocal()
 	}
+	if s.nodes != nil {
+		s.nodes.Wait()
+	}
 }
 
 func (s *Server) notifyLocalMode(active bool) {
