@@ -136,6 +136,7 @@ if [[ "$NO_PUSH" -eq 1 ]]; then
 fi
 
 echo "==> Pushing ${BRANCH} and ${NEXT_TAG} to origin..."
-git push origin "$BRANCH" "$NEXT_TAG"
+git push origin "$BRANCH"
+git push origin "$NEXT_TAG"
 
 echo "==> Done! GitHub Actions will now build and publish Release ${NEXT_TAG}."
