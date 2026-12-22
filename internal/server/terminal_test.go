@@ -20,6 +20,8 @@ func newTestTerminalServer(t *testing.T) (*Server, *httptest.Server) {
 	cfg := config.Default()
 	cfg.DataDir = dir
 	cfg.MetaFile = dir + "/meta.json"
+	disabled := false
+	cfg.LocalNode.Enabled = &disabled
 	cfg.LocalNode.ID = "local"
 	cfg.LocalNode.Name = "local-test"
 
@@ -30,6 +32,9 @@ func newTestTerminalServer(t *testing.T) (*Server, *httptest.Server) {
 	nodeStore, err := node.NewStore(cfg.DataDir)
 	if err != nil {
 		t.Fatalf("new node store: %v", err)
+	}
+	if err := nodeStore.EnsureLocalNode("local", "local-test", "default", "0.5.0", "linux", "amd64", "test-host"); err != nil {
+		t.Fatalf("ensure local node: %v", err)
 	}
 	srv := New(cfg, metaStore, nodeStore)
 	srv.disableAuthForTest = true
