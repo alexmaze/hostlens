@@ -99,12 +99,13 @@ func performSelfUpgrade(ctx context.Context, cfg *config.Config, params AgentUpg
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	if cfg.Agent.InsecureSkipVerify {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   2 * time.Minute,
+		Timeout:   10 * time.Minute,
 	}
 
 	actualSHA, detectedVer, err := downloadAndReplaceBinary(ctx, client, downloadURL, cfg.Agent.Token, exePath, params.ExpectedSHA256)

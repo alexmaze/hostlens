@@ -1,9 +1,12 @@
 package server
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -195,5 +198,23 @@ func (s *Server) handleAgentBinary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="hostlens-%s-%s"`, goos, goarch))
 	w.Header().Set("X-HostLens-Version", version.Version)
 	w.Header().Set("X-HostLens-SHA256", sha256Hex)
+	w.Header().Set("Vary", "Accept-Encoding")
+
+	if r.Method == http.MethodGet && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		f, err := os.Open(binPath)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "open binary: "+err.Error())
+			return
+		}
+		defer f.Close()
+
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		gz := gzip.NewWriter(w)
+		_, _ = io.Copy(gz, f)
+		_ = gz.Close()
+		return
+	}
+
 	http.ServeFile(w, r, binPath)
 }

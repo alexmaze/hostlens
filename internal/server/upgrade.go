@@ -273,7 +273,7 @@ func (s *Server) startNodeUpgrade(nodeID string) (*node.UpgradeStatus, int, erro
 }
 
 func (s *Server) runNodeUpgrade(nodeID, startedAt, targetVersion, targetSHA string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	var res tunnel.AgentUpgradeResult
