@@ -229,7 +229,7 @@ export function Sidebar({
               </span>
             </div>
             <div className="font-mono text-[10px] text-zinc-400">
-              HostLens Hub v{hubVersion || '0.2.0'}
+              HostLens Hub{hubVersion ? ` v${hubVersion}` : ''}
             </div>
           </>
         )}

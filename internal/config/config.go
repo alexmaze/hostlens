@@ -61,6 +61,36 @@ type DNSConfig struct {
 	MasterKey      string `yaml:"master_key,omitempty"`
 }
 
+const DefaultReleaseRepo = "alexmaze/hostlens"
+
+type ReleaseConfig struct {
+	Repo        string `yaml:"repo,omitempty"`
+	GitHubToken string `yaml:"github_token,omitempty"`
+	ProxyURL    string `yaml:"proxy_url,omitempty"`
+}
+
+func (r ReleaseConfig) EffectiveRepo() string {
+	repo := strings.Trim(strings.TrimSpace(r.Repo), "/")
+	if repo == "" {
+		return DefaultReleaseRepo
+	}
+	return repo
+}
+
+func (r ReleaseConfig) EffectiveGitHubToken() string {
+	if t := strings.TrimSpace(r.GitHubToken); t != "" {
+		return t
+	}
+	if t := strings.TrimSpace(os.Getenv("HOSTLENS_GITHUB_TOKEN")); t != "" {
+		return t
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+}
+
+func (r ReleaseConfig) EffectiveProxyURL() string {
+	return strings.TrimRight(strings.TrimSpace(r.ProxyURL), "/")
+}
+
 func (d DNSConfig) EffectiveRecordCacheTTL() int {
 	if d.RecordCacheTTL <= 0 {
 		return 120
@@ -122,6 +152,7 @@ type Config struct {
 	FileManager    FileManagerConfig `yaml:"file_manager,omitempty"`
 	Terminal       TerminalConfig    `yaml:"terminal,omitempty"`
 	DNS            DNSConfig         `yaml:"dns,omitempty"`
+	Release        ReleaseConfig     `yaml:"release,omitempty"`
 }
 
 var DefaultTrustedProxies = []string{
@@ -348,6 +379,12 @@ func ValidateYAML(content string, expectedMode string) (*Config, error) {
 	}
 	if parsed.DNS.AliyunQPS < 0 || parsed.DNS.TencentQPS < 0 {
 		return nil, errors.New("dns QPS 配置不能为负数")
+	}
+	if proxyURL := strings.TrimSpace(parsed.Release.ProxyURL); proxyURL != "" {
+		u, err := url.Parse(proxyURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, fmt.Errorf("release.proxy_url 格式无效: %q", proxyURL)
+		}
 	}
 	for _, rawProxy := range parsed.TrustedProxies {
 		entry := strings.TrimSpace(rawProxy)

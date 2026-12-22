@@ -7,3 +7,7 @@ scan_dirs:
   - "/opt/apps"
 meta_file: "./data/meta.json"
 public_ip_url: "https://api.ipify.org"
+# release:
+#   repo: "alexmaze/hostlens"
+#   github_token: ""
+#   proxy_url: ""

@@ -32,6 +32,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('nodes')
   const [nodes, setNodes] = useState<NodeView[]>([])
   const [hubVersion, setHubVersion] = useState('')
+  const [hubCommit, setHubCommit] = useState('')
+  const [hubBuildTime, setHubBuildTime] = useState('')
   const [publicUrl, setPublicUrl] = useState('')
   const [selectedNodeId, setSelectedNodeId] = useState<string>('all')
   const [snapshot, setSnapshot] = useState<Snapshot>({ projects: [], domains: [], containers: [] })
@@ -105,6 +107,8 @@ export default function App() {
       const res = await api.getNodes()
       setNodes(res.nodes || [])
       setHubVersion(res.hub_version || '')
+      setHubCommit(res.hub_commit || '')
+      setHubBuildTime(res.hub_build_time || '')
       setPublicUrl(res.public_url || '')
       setSelectedNodeId((prev) => {
         if (prev === 'all') return prev
@@ -379,6 +383,8 @@ export default function App() {
                 nodes={nodes}
                 search={search}
                 hubVersion={hubVersion}
+                hubCommit={hubCommit}
+                hubBuildTime={hubBuildTime}
                 publicUrl={publicUrl}
                 onSelectNode={(id) => handleSelectNode(id, true)}
                 onOpenFiles={(id) => handleOpenFiles(id)}

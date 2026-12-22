@@ -30,7 +30,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("hostlens v%s\n", version.Version)
+		fmt.Println(version.FullString())
 		os.Exit(0)
 	}
 

@@ -56,6 +56,7 @@ type Server struct {
 	webLoginAcctLimiter *authFailLimiter
 	disableAuthForTest  bool
 	upgrades            *upgradeManager
+	hubReleases         *hubReleaseManager
 	files               *filemgr.Manager
 	transfers           *transferBroker
 	term                *terminal.Manager
@@ -95,6 +96,7 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		webLoginIPLimiter:   newAuthFailLimiter(5, 5*time.Minute, 15*time.Minute),
 		webLoginAcctLimiter: newAuthFailLimiter(10, 5*time.Minute, 15*time.Minute),
 		upgrades:            newUpgradeManager(),
+		hubReleases:         newHubReleaseManager(),
 		files:               filemgr.New(cfg.FileManager.AllowedRoots, cfg.ScanDirs, cfg.FileManager.MaxUploadMB),
 		transfers:           newTransferBroker(),
 		term:                terminal.NewManager(cfg.Terminal, cfg.DockerSocket),
@@ -266,6 +268,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/hub/release", s.handleHubRelease)
+	mux.HandleFunc("POST /api/hub/upgrade", s.handleHubUpgrade)
 
 	// Built-in Web authentication & security settings endpoints
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
@@ -406,9 +410,11 @@ func (s *Server) invalidateLocalSnapshot() {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "ok",
-		"version": version.Version,
-		"mode":    s.cfg.Mode,
+		"status":     "ok",
+		"version":    version.Version,
+		"commit":     version.Commit,
+		"build_time": version.BuildTime,
+		"mode":       s.cfg.Mode,
 	})
 }
 
@@ -420,9 +426,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		s.enrichNodeView(&views[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes":       views,
-		"hub_version": version.Version,
-		"public_url":  s.publicBaseURL(r),
+		"nodes":          views,
+		"hub_version":    version.Version,
+		"hub_commit":     version.Commit,
+		"hub_build_time": version.BuildTime,
+		"public_url":     s.publicBaseURL(r),
 	})
 }
 

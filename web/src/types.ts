@@ -281,7 +281,26 @@ export interface NodeView {
 export interface NodesResponse {
   nodes: NodeView[]
   hub_version: string
+  hub_commit?: string
+  hub_build_time?: string
   public_url: string
+}
+
+export interface HubReleaseInfo {
+  current_version: string
+  current_commit?: string
+  current_build_time?: string
+  repo: string
+  latest_version?: string
+  tag_name?: string
+  release_name?: string
+  release_notes?: string
+  release_url?: string
+  published_at?: string
+  update_available: boolean
+  checked_at?: string
+  check_error?: string
+  upgrade?: UpgradeStatus
 }
 
 export interface CreateNodeReq {

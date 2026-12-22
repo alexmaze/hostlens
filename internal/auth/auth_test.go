@@ -53,7 +53,7 @@ func TestTOTPVerifyAndReplayProtection(t *testing.T) {
 
 func TestStoreFullLifecycleAndPersistence(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	st, err := NewStore(dir)
 	if err != nil {

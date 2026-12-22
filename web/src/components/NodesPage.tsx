@@ -26,12 +26,14 @@ import {
   X,
 } from 'lucide-react'
 import { api, formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
-import type { NodeView } from '../types'
+import type { HubReleaseInfo, NodeView, UpgradeStatus } from '../types'
 
 interface NodesPageProps {
   nodes: NodeView[]
   search: string
   hubVersion: string
+  hubCommit?: string
+  hubBuildTime?: string
   publicUrl: string
   onSelectNode: (nodeId: string) => void
   onOpenFiles: (nodeId: string) => void
@@ -43,6 +45,8 @@ export function NodesPage({
   nodes,
   search,
   hubVersion,
+  hubCommit,
+  hubBuildTime,
   publicUrl,
   onSelectNode,
   onOpenFiles,
@@ -65,6 +69,127 @@ export function NodesPage({
   const [dismissedUpgrades, setDismissedUpgrades] = useState<Record<string, boolean>>({})
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
+
+  const [hubRelease, setHubRelease] = useState<HubReleaseInfo | null>(null)
+  const [checkingHubRelease, setCheckingHubRelease] = useState(false)
+  const [hubUpgrading, setHubUpgrading] = useState(false)
+  const [hubUpgradeStatus, setHubUpgradeStatus] = useState<UpgradeStatus | null>(null)
+
+  const checkHubRelease = async (force = false) => {
+    setCheckingHubRelease(true)
+    try {
+      const info = await api.getHubRelease(force)
+      setHubRelease(info)
+      if (info.upgrade) {
+        setHubUpgradeStatus(info.upgrade)
+      }
+      if (force) {
+        if (info.check_error) {
+          setActionError(`检查 Hub 更新失败：${info.check_error}`)
+        } else if (info.update_available && info.latest_version) {
+          setActionNotice(`发现 Hub 新版本 v${info.latest_version}，可在本机 Hub 卡片一键更新`)
+        } else if (info.latest_version) {
+          setActionNotice(`当前 Hub v${info.current_version} 已是最新版本`)
+        }
+      }
+    } catch (err) {
+      if (force) {
+        setActionError(`检查 Hub 更新失败：${String(err)}`)
+      }
+    } finally {
+      setCheckingHubRelease(false)
+    }
+  }
+
+  useEffect(() => {
+    void checkHubRelease(false)
+  }, [])
+
+  // Poll Hub upgrade status while downloading/restarting, then wait for new version via /api/health
+  useEffect(() => {
+    const state = hubUpgradeStatus?.state
+    if (state !== 'downloading' && state !== 'restarting') return
+
+    let cancelled = false
+    const targetVer = hubUpgradeStatus?.target_version || hubRelease?.latest_version || ''
+
+    const timer = window.setInterval(async () => {
+      if (cancelled) return
+      if (state === 'downloading') {
+        try {
+          const info = await api.getHubRelease(false)
+          if (cancelled) return
+          setHubRelease(info)
+          if (info.upgrade) {
+            setHubUpgradeStatus(info.upgrade)
+          }
+        } catch {
+          // Hub may have already started restarting
+          if (!cancelled) {
+            setHubUpgradeStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    state: 'restarting',
+                    message: `Hub 正在重启至 v${targetVer || '最新版'}，等待服务恢复...`,
+                    updated_at: new Date().toISOString(),
+                  }
+                : prev
+            )
+          }
+        }
+        return
+      }
+
+      // state === 'restarting': poll /api/health until Hub comes back up
+      try {
+        const health = await api.getHealth()
+        if (cancelled) return
+        if (!targetVer || health.version === targetVer) {
+          setHubUpgradeStatus({
+            state: 'success',
+            target_version: health.version,
+            message: `Hub 已更新至 v${health.version}，正在刷新页面...`,
+            updated_at: new Date().toISOString(),
+          })
+          onNodesChanged()
+          window.setTimeout(() => {
+            window.location.reload()
+          }, 1200)
+        }
+      } catch {
+        // still restarting
+      }
+    }, 1500)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [hubUpgradeStatus?.state, hubUpgradeStatus?.target_version, hubRelease?.latest_version, onNodesChanged])
+
+  const handleUpgradeHub = async () => {
+    const targetVer = hubRelease?.latest_version
+    if (!targetVer) return
+    if (
+      !confirm(
+        `确定要将本机 Hub 从 v${hubVersion} 更新至 v${targetVer} 吗？\n\n更新会自动下载并校验 amd64/arm64 二进制、更新 dist-bins/ 并重启 Hub 服务（预计中断 2~5 秒）。`
+      )
+    ) {
+      return
+    }
+    setActionError('')
+    setActionNotice('')
+    setHubUpgrading(true)
+    try {
+      const res = await api.upgradeHub(hubRelease?.tag_name)
+      setHubUpgradeStatus(res.upgrade)
+    } catch (err) {
+      setActionError(String(err))
+    } finally {
+      setHubUpgrading(false)
+    }
+  }
 
   const groups = useMemo(() => {
     const s = new Set<string>()
@@ -226,6 +351,19 @@ export function NodesPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => checkHubRelease(true)}
+            disabled={checkingHubRelease}
+            title={
+              hubRelease?.checked_at
+                ? `上次检查：${formatRelativeTime(hubRelease.checked_at)}`
+                : '从 GitHub Releases 检查 Hub 新版本'
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingHubRelease ? 'animate-spin' : ''}`} />
+            <span>检查更新</span>
+          </button>
           {autoUpdatableNodes.length > 0 && (
             <button
               onClick={handleUpgradeAll}
@@ -292,7 +430,7 @@ export function NodesPage({
           icon={<Box className="w-4 h-4 text-amber-500" />}
           label="容器运行"
           value={`${summary.runningContainers} / ${summary.containers}`}
-          sub={`Hub v${hubVersion || '0.2.0'}`}
+          sub={hubVersion ? `Hub v${hubVersion}` : 'Hub'}
         />
       </div>
 
@@ -369,6 +507,32 @@ export function NodesPage({
                             {n.group}
                           </span>
                         )}
+                        {n.is_local && (n.agent_version || hubVersion) && (() => {
+                          const ver = n.agent_version || hubVersion
+                          const commit = hubCommit || hubRelease?.current_commit
+                          const buildTime = hubBuildTime || hubRelease?.current_build_time
+                          const metaParts = [
+                            `Hub v${ver}`,
+                            n.os && n.arch ? `${n.os}/${n.arch}` : '',
+                            commit && commit !== 'unknown' ? `commit ${commit}` : '',
+                            buildTime && buildTime !== 'unknown' ? `built ${buildTime}` : '',
+                            hubRelease?.update_available && hubRelease.latest_version
+                              ? `可更新至 v${hubRelease.latest_version}`
+                              : '',
+                          ].filter(Boolean)
+                          return (
+                            <span
+                              title={metaParts.join(' · ')}
+                              className={`px-1.5 py-0.2 rounded text-[10px] ${
+                                hubRelease?.update_available
+                                  ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              v{ver}
+                            </span>
+                          )
+                        })()}
                         {!n.is_local && n.agent_version && (
                           <span
                             title={
@@ -422,6 +586,25 @@ export function NodesPage({
                           </button>
                         </>
                       )}
+                      {n.is_local &&
+                        hubRelease?.update_available &&
+                        hubRelease.latest_version &&
+                        hubUpgradeStatus?.state !== 'downloading' &&
+                        hubUpgradeStatus?.state !== 'restarting' && (
+                          <button
+                            onClick={handleUpgradeHub}
+                            disabled={hubUpgrading}
+                            title={`更新 Hub: v${hubVersion} -> v${hubRelease.latest_version}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {hubUpgrading ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <ArrowUpCircle className="w-3 h-3" />
+                            )}
+                            <span>更新至 v{hubRelease.latest_version}</span>
+                          </button>
+                        )}
                       {!n.is_local && (
                         <>
                           {n.online &&
@@ -475,6 +658,59 @@ export function NodesPage({
                       )}
                     </div>
                   </div>
+
+                  {/* Hub Upgrade Status Banner */}
+                  {n.is_local &&
+                    hubUpgradeStatus &&
+                    !dismissedUpgrades[`hub:${hubUpgradeStatus.state}:${hubUpgradeStatus.updated_at || ''}`] && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                          hubUpgradeStatus.state === 'failed'
+                            ? 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
+                            : hubUpgradeStatus.state === 'success'
+                              ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                              : 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {hubUpgradeStatus.state === 'failed' ? (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          ) : hubUpgradeStatus.state === 'success' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                          )}
+                          <span className="truncate" title={hubUpgradeStatus.message}>
+                            {hubUpgradeStatus.message || hubUpgradeStatus.state}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hubUpgradeStatus.state === 'failed' && hubRelease?.update_available && (
+                            <button
+                              onClick={handleUpgradeHub}
+                              disabled={hubUpgrading}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              <RefreshCw className="w-2.5 h-2.5" />
+                              <span>重试</span>
+                            </button>
+                          )}
+                          {(hubUpgradeStatus.state === 'success' || hubUpgradeStatus.state === 'failed') && (
+                            <button
+                              onClick={() => {
+                                const key = `hub:${hubUpgradeStatus.state}:${hubUpgradeStatus.updated_at || ''}`
+                                setDismissedUpgrades((prev) => ({ ...prev, [key]: true }))
+                              }}
+                              title="关闭提示"
+                              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                   {/* Upgrade Status Banner */}
                   {!n.is_local &&

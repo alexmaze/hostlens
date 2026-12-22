@@ -14,6 +14,7 @@ import type {
   HostLensConfigPayload,
   HostLensConfigUpdateRes,
   HostServicesData,
+  HubReleaseInfo,
   NodesResponse,
   NodeView,
   ProjectMeta,
@@ -62,7 +63,22 @@ async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getHealth: () => fetchJSON<{ status: string; version: string; mode: string }>('/api/health'),
+  getHealth: () =>
+    fetchJSON<{
+      status: string
+      version: string
+      commit?: string
+      build_time?: string
+      mode: string
+    }>('/api/health'),
+  getHubRelease: (force = false) =>
+    fetchJSON<HubReleaseInfo>(force ? '/api/hub/release?force=1' : '/api/hub/release'),
+  upgradeHub: (tag?: string) =>
+    fetchJSON<{ upgrade: import('./types').UpgradeStatus }>('/api/hub/upgrade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tag ? { tag } : {}),
+    }),
 
   // Auth & Security APIs
   authStatus: () => fetchJSON<AuthStatus>('/api/auth/status'),

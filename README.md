@@ -47,22 +47,38 @@
 - Node.js & `pnpm`（用于构建前端资源）
 - Linux 宿主机（可选：Docker、Caddy）
 
-### 2. 构建
+### 2. 构建与发布
 
 ```bash
 # 安装前端依赖
 cd web && pnpm install && cd ..
 
-# 构建前端并编译当前平台二进制到 bin/hostlens
+# 构建前端并编译当前平台二进制到 bin/hostlens（版本号自动从 Git Tag 推导）
 make build
 ```
 
-如需让 Hub 向不同架构（`linux/amd64`、`linux/arm64`）的远程服务器分发与在线升级 Agent，可构建跨架构发行包：
+如需本地构建跨架构发行包（`linux/amd64`、`linux/arm64`）：
 
 ```bash
-# 同时构建前端与 amd64/arm64 静态二进制到 dist-bins/，并更新 bin/hostlens
+# 同时构建前端与 amd64/arm64 静态二进制到 dist-bins/，生成 checksums.txt 并更新 bin/hostlens
 make build-release
 ```
+
+#### 标准发布与更新流程（GitHub Actions + Hub 拉取更新）
+
+1. **发版（打 Tag 触发 GitHub Actions）**：
+   ```bash
+   # 自动运行测试与前端校验，按 SemVer 递增并推送 vX.Y.Z tag 触发 Release 构建
+   ./scripts/release.sh patch   # 或 minor / major / v0.5.0
+   # 若已安装 make，也可使用：make release BUMP=minor
+   ```
+2. **更新本机 Hub**：
+   - **Web 控制台**：在「服务器总览」页面点击「检查更新」，检测到新版本后直接在本机 Hub 卡片点击「更新至 vX.Y.Z」。
+   - **命令行脚本**：
+     ```bash
+     ./scripts/update-hub.sh          # 拉取最新 Release 并校验 SHA256、更新 dist-bins/ 与 bin/hostlens 并重启服务
+     ./scripts/update-hub.sh --version v0.5.0
+     ```
 
 ### 3. 准备配置文件
 
