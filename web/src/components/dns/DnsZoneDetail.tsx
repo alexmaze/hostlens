@@ -3,10 +3,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
+  CornerDownRight,
   Edit3,
   ExternalLink,
   GitBranch,
@@ -66,6 +70,10 @@ export function DnsZoneDetail({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [viewMode, setViewMode] = useState<'table' | 'tree'>('table')
+  const [treeExpandSignal, setTreeExpandSignal] = useState<{ expanded: boolean; seq: number }>({
+    expanded: true,
+    seq: 0,
+  })
   const [typeFilter, setTypeFilter] = useState<string>('ALL')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ENABLE' | 'DISABLE' | 'DRIFT'>('ALL')
   const [localFilter, setLocalFilter] = useState('')
@@ -738,25 +746,47 @@ export function DnsZoneDetail({
         /* CNAME Tree View */
         <div className="space-y-2">
           {zoneTree && (
-            <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500 px-1">
-              <span>节点：{zoneTree.stats.nodes}</span>
-              <span>记录：{zoneTree.stats.records}</span>
-              {zoneTree.stats.dangling > 0 && (
-                <span className="text-rose-600 dark:text-rose-400">
-                  未挂载：{zoneTree.stats.dangling}
-                </span>
-              )}
-              {zoneTree.stats.external > 0 && <span>外部目标：{zoneTree.stats.external}</span>}
-              {zoneTree.stats.cycles > 0 && (
-                <span className="text-amber-600 dark:text-amber-400">
-                  循环引用：{zoneTree.stats.cycles}
-                </span>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 px-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>节点：{zoneTree.stats.nodes}</span>
+                <span>记录：{zoneTree.stats.records}</span>
+                {zoneTree.stats.dangling > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400">
+                    未挂载：{zoneTree.stats.dangling}
+                  </span>
+                )}
+                {zoneTree.stats.external > 0 && <span>外部目标：{zoneTree.stats.external}</span>}
+                {zoneTree.stats.cycles > 0 && (
+                  <span className="text-amber-600 dark:text-amber-400">
+                    循环引用：{zoneTree.stats.cycles}
+                  </span>
+                )}
+              </div>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTreeExpandSignal((s) => ({ expanded: true, seq: s.seq + 1 }))}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] cursor-pointer"
+                >
+                  <ChevronsUpDown className="w-3 h-3" />
+                  全部展开
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTreeExpandSignal((s) => ({ expanded: false, seq: s.seq + 1 }))}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] cursor-pointer"
+                >
+                  <ChevronsDownUp className="w-3 h-3" />
+                  全部收起
+                </button>
+              </div>
             </div>
           )}
-          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-3 space-y-1.5">
+          <div className="space-y-2">
             {!zoneTree || zoneTree.roots.length === 0 ? (
-              <div className="py-8 text-center text-xs text-zinc-500">暂无树形解析节点</div>
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 py-8 text-center text-xs text-zinc-500">
+                暂无树形解析节点
+              </div>
             ) : (
               zoneTree.roots.map((root) => (
                 <TreeNodeView
@@ -764,8 +794,11 @@ export function DnsZoneDetail({
                   node={root}
                   depth={0}
                   visited={new Set()}
+                  expandSignal={treeExpandSignal}
                   readonly={Boolean(data?.readonly)}
                   onEdit={openEditModal}
+                  onToggleStatus={handleToggleStatus}
+                  onDelete={openDeleteModal}
                   onOpenZone={onOpenZone}
                   renderCaddyBadge={renderCaddyBadge}
                   renderHttpsBadge={renderHttpsBadge}
@@ -1021,138 +1054,313 @@ export function DnsZoneDetail({
   )
 }
 
+function isDefaultLine(line: { code: string; label: string }): boolean {
+  const c = (line.code || '').toLowerCase()
+  const l = (line.label || '').toLowerCase()
+  return c === 'default' || c === '默认' || l === '默认' || l === 'default'
+}
+
+function CopyFqdnButton({ fqdn }: { fqdn: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation()
+        navigator.clipboard?.writeText(fqdn)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1200)
+      }}
+      title={`复制 ${fqdn}`}
+      className="p-1 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+    >
+      {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+    </button>
+  )
+}
+
 function TreeNodeView({
   node,
+  viaRecord,
   depth,
   visited,
+  expandSignal,
   readonly,
   onEdit,
+  onToggleStatus,
+  onDelete,
   onOpenZone,
   renderCaddyBadge,
   renderHttpsBadge,
 }: {
   node: TreeNode
+  viaRecord?: DnsRecord
   depth: number
   visited: Set<string>
+  expandSignal: { expanded: boolean; seq: number }
   readonly: boolean
   onEdit: (r: DnsRecord) => void
+  onToggleStatus: (r: DnsRecord) => void
+  onDelete: (r: DnsRecord) => void
   onOpenZone: (zoneId: string) => void
   renderCaddyBadge: (fqdn: string) => React.ReactNode
   renderHttpsBadge: (fqdn: string) => React.ReactNode
 }) {
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(expandSignal.expanded)
+  useEffect(() => {
+    setOpen(expandSignal.expanded)
+  }, [expandSignal.seq, expandSignal.expanded])
+
   const hasChildren = node.children.length > 0
   const isCycleRepeat = visited.has(node.name)
   const nextVisited = new Set(visited)
   nextVisited.add(node.name)
 
-  return (
-    <div style={{ marginLeft: depth > 0 ? 18 : 0 }} className={depth > 0 ? 'border-l border-zinc-200 dark:border-zinc-800 pl-3' : ''}>
-      <div className="rounded-lg border border-zinc-200/80 dark:border-zinc-800/80 px-2.5 py-2 my-1 bg-zinc-50/50 dark:bg-zinc-900/60 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {hasChildren ? (
-              <button
-                type="button"
-                onClick={() => setOpen((o) => !o)}
-                className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              </button>
-            ) : (
-              <Globe className="w-3.5 h-3.5 text-zinc-400" />
-            )}
-            <span className="font-mono font-semibold">{node.name}</span>
-            <span className="text-[11px] text-zinc-400 font-mono">{node.fqdn}</span>
+  // For CNAME child nodes, hide the redundant CNAME record that already links this node to its parent
+  const displayRecords = viaRecord
+    ? node.records.filter((r) => r.remoteId !== viaRecord.remoteId)
+    : node.records
 
-            {node.dangling && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-medium">
-                未挂载
-              </span>
-            )}
-            {node.cycle && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
-                循环引用
-              </span>
-            )}
-            {node.multiTarget && (
-              <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium">
-                多目标
-              </span>
-            )}
-            {node.disabledTarget && (
-              <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-500 text-[10px]">
-                目标已停用
-              </span>
-            )}
-            {renderCaddyBadge(node.fqdn)}
-            {renderHttpsBadge(node.fqdn)}
-          </div>
-        </div>
+  const renderRecordActions = (r: DnsRecord) =>
+    !readonly && (
+      <div className="inline-flex items-center gap-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => onToggleStatus(r)}
+          title={r.status === 'ENABLE' ? '停用' : '启用'}
+          className="p-1 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+        >
+          <Power className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onEdit(r)}
+          title="编辑"
+          className="p-1 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-zinc-400 hover:text-indigo-500 cursor-pointer"
+        >
+          <Edit3 className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete(r)}
+          title="删除"
+          className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-500/15 text-zinc-400 hover:text-rose-500 cursor-pointer"
+        >
+          <Trash2 className="w-3 h-3" />
+        </button>
+      </div>
+    )
 
-        {node.records.length > 0 && (
-          <div className="mt-1.5 space-y-1 pl-5">
-            {node.records.map((r) => (
-              <div key={r.remoteId} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="px-1 py-0.2 rounded bg-zinc-200/70 dark:bg-zinc-800 font-mono font-medium">
-                    {r.type}
-                  </span>
-                  <span className="font-mono text-zinc-700 dark:text-zinc-300 break-all">{r.value}</span>
-                  <span className="text-zinc-400">({r.line.label})</span>
-                  {r.host && (
-                    <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                      {r.host.hostName}
-                    </span>
-                  )}
-                </div>
-                {!readonly && (
-                  <button
-                    type="button"
-                    onClick={() => onEdit(r)}
-                    className="text-zinc-400 hover:text-indigo-500 cursor-pointer"
+  const renderStatusBadges = () => (
+    <>
+      {hasChildren && (
+        <span className="px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 text-[10px] font-medium">
+          {node.children.length} CNAME
+        </span>
+      )}
+      {viaRecord && !isDefaultLine(viaRecord.line) && (
+        <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 text-[10px]">
+          {viaRecord.line.label}
+        </span>
+      )}
+      {viaRecord && viaRecord.status === 'DISABLE' && (
+        <span className="px-1.5 py-0.2 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-500 text-[10px]">
+          已停用
+        </span>
+      )}
+      {node.dangling && (
+        <span className="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-medium">
+          未挂载
+        </span>
+      )}
+      {node.cycle && (
+        <span className="px-1.5 py-0.2 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
+          循环引用
+        </span>
+      )}
+      {node.multiTarget && (
+        <span className="px-1.5 py-0.2 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium">
+          多目标
+        </span>
+      )}
+      {node.disabledTarget && !viaRecord && (
+        <span className="px-1.5 py-0.2 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-500 text-[10px]">
+          目标已停用
+        </span>
+      )}
+      {renderCaddyBadge(node.fqdn)}
+      {renderHttpsBadge(node.fqdn)}
+    </>
+  )
+
+  const renderRecordsAndExternals = () => (
+    <>
+      {displayRecords.length > 0 && (
+        <div className="mt-1 space-y-0.5 pl-5">
+          {displayRecords.map((r) => (
+            <div
+              key={r.remoteId}
+              className={`flex items-center justify-between gap-2 text-[11px] py-0.5 ${
+                r.status === 'DISABLE' ? 'opacity-50' : ''
+              }`}
+            >
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                <span className="px-1 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 font-mono font-medium shrink-0">
+                  {r.type}
+                </span>
+                <span className="font-mono text-zinc-700 dark:text-zinc-300 break-all">
+                  {r.value}
+                </span>
+                {!isDefaultLine(r.line) && (
+                  <span className="text-[10px] text-zinc-400">({r.line.label})</span>
+                )}
+                {r.host && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-medium ${
+                      r.host.drift !== 'NONE'
+                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                    }`}
                   >
-                    编辑
-                  </button>
+                    {r.host.hostName}
+                  </span>
                 )}
               </div>
-            ))}
-          </div>
-        )}
+              {renderRecordActions(r)}
+            </div>
+          ))}
+        </div>
+      )}
 
-        {node.externals.length > 0 && (
-          <div className="mt-1.5 pl-5 flex flex-wrap gap-1.5">
-            {node.externals.map((ext, i) => (
+      {node.externals.length > 0 && (
+        <div className="mt-1 pl-5 flex flex-wrap gap-1.5">
+          {node.externals.map((ext, i) => (
+            <span
+              key={`${ext.fqdn}-${i}`}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[10px]"
+            >
+              外部目标: <span className="font-mono">{ext.fqdn}</span>
+              {ext.inPlatform && ext.zoneId && (
+                <button
+                  type="button"
+                  onClick={() => onOpenZone(ext.zoneId!)}
+                  className="inline-flex items-center gap-0.5 underline cursor-pointer"
+                >
+                  跳转 <ExternalLink className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  )
+
+  // Compact borderless row for child CNAME nodes (depth > 0)
+  if (depth > 0) {
+    return (
+      <div className="border-l border-zinc-200 dark:border-zinc-800 ml-2.5 pl-2.5">
+        <div
+          className={`rounded-md px-2 py-1 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50 transition-colors text-xs ${
+            viaRecord?.status === 'DISABLE' ? 'opacity-55' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  onClick={() => setOpen((o) => !o)}
+                  className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 cursor-pointer shrink-0"
+                >
+                  {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </button>
+              ) : (
+                <CornerDownRight className="w-3 h-3 text-zinc-400 shrink-0" />
+              )}
               <span
-                key={`${ext.fqdn}-${i}`}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[10px]"
+                title={node.fqdn}
+                className="font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate"
               >
-                外部目标: <span className="font-mono">{ext.fqdn}</span>
-                {ext.inPlatform && ext.zoneId && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenZone(ext.zoneId!)}
-                    className="inline-flex items-center gap-0.5 underline cursor-pointer"
-                  >
-                    跳转 <ExternalLink className="w-2.5 h-2.5" />
-                  </button>
-                )}
+                {node.name}
               </span>
+              {renderStatusBadges()}
+            </div>
+
+            <div className="inline-flex items-center gap-0.5 shrink-0">
+              <CopyFqdnButton fqdn={node.fqdn} />
+              {viaRecord && renderRecordActions(viaRecord)}
+            </div>
+          </div>
+
+          {renderRecordsAndExternals()}
+        </div>
+
+        {open && !isCycleRepeat && hasChildren && (
+          <div className="mt-0.5 space-y-0.5">
+            {node.children.map((edge, idx) => (
+              <TreeNodeView
+                key={`${edge.via.remoteId}-${idx}`}
+                node={edge.node}
+                viaRecord={edge.via}
+                depth={depth + 1}
+                visited={nextVisited}
+                expandSignal={expandSignal}
+                readonly={readonly}
+                onEdit={onEdit}
+                onToggleStatus={onToggleStatus}
+                onDelete={onDelete}
+                onOpenZone={onOpenZone}
+                renderCaddyBadge={renderCaddyBadge}
+                renderHttpsBadge={renderHttpsBadge}
+              />
             ))}
           </div>
         )}
       </div>
+    )
+  }
+
+  // Root node card (depth === 0)
+  return (
+    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 px-3 py-2.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={() => setOpen((o) => !o)}
+              className="p-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+            >
+              {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+          ) : (
+            <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          )}
+          <span title={node.fqdn} className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+            {node.name}
+          </span>
+          {renderStatusBadges()}
+        </div>
+        <CopyFqdnButton fqdn={node.fqdn} />
+      </div>
+
+      {renderRecordsAndExternals()}
 
       {open && !isCycleRepeat && hasChildren && (
-        <div>
+        <div className="mt-2 pt-1.5 border-t border-zinc-100 dark:border-zinc-800/80 space-y-0.5">
           {node.children.map((edge, idx) => (
             <TreeNodeView
               key={`${edge.via.remoteId}-${idx}`}
               node={edge.node}
+              viaRecord={edge.via}
               depth={depth + 1}
               visited={nextVisited}
+              expandSignal={expandSignal}
               readonly={readonly}
               onEdit={onEdit}
+              onToggleStatus={onToggleStatus}
+              onDelete={onDelete}
               onOpenZone={onOpenZone}
               renderCaddyBadge={renderCaddyBadge}
               renderHttpsBadge={renderHttpsBadge}
