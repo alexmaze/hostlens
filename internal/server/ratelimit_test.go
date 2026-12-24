@@ -60,9 +60,9 @@ func TestAuthFailLimiter(t *testing.T) {
 
 func TestClientIP(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/agent/connect", nil)
-	req.RemoteAddr = "172.18.0.2:54321"
+	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("X-Real-IP", "198.51.100.7")
-	req.Header.Set("X-Forwarded-For", "198.51.100.8, 172.18.0.2")
+	req.Header.Set("X-Forwarded-For", "198.51.100.8, 127.0.0.1")
 
 	if got := clientIP(req); got != "198.51.100.7" {
 		t.Fatalf("expected X-Real-IP 198.51.100.7, got %q", got)
@@ -74,7 +74,7 @@ func TestClientIP(t *testing.T) {
 	}
 
 	req.Header.Del("X-Forwarded-For")
-	if got := clientIP(req); got != "172.18.0.2" {
-		t.Fatalf("expected RemoteAddr 172.18.0.2, got %q", got)
+	if got := clientIP(req); got != "127.0.0.1" {
+		t.Fatalf("expected RemoteAddr 127.0.0.1, got %q", got)
 	}
 }

@@ -197,6 +197,7 @@ function detectLanguage(filename: string): string {
 }
 
 interface FileEditorPaneProps {
+  policyReadOnly: boolean
   nodeId: string
   tabs: EditorTab[]
   activePath: string
@@ -212,6 +213,7 @@ interface FileEditorPaneProps {
 }
 
 export function FileEditorPane({
+  policyReadOnly,
   nodeId,
   tabs,
   activePath,
@@ -260,6 +262,7 @@ export function FileEditorPane({
     !activeTab.fileData.is_binary
 
   const isReadOnly =
+    policyReadOnly ||
     !activeTab?.fileData ||
     activeTab.fileData.truncated ||
     activeTab.fileData.preview_mode === 'head' ||

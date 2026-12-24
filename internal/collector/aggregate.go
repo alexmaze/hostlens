@@ -60,7 +60,7 @@ type ConfigFileContent struct {
 }
 
 // ReadWhitelistedConfigFile reads a file only if its absolute path is in allowedFiles.
-func ReadWhitelistedConfigFile(reqPath string, allowedFiles map[string]bool) (*ConfigFileContent, int, error) {
+func ReadWhitelistedConfigFile(cfg *config.Config, reqPath string, allowedFiles map[string]bool) (*ConfigFileContent, int, error) {
 	if reqPath == "" {
 		return nil, 400, fmt.Errorf("missing path parameter")
 	}
@@ -71,11 +71,23 @@ func ReadWhitelistedConfigFile(reqPath string, allowedFiles map[string]bool) (*C
 	if !allowedFiles[abs] {
 		return nil, 403, fmt.Errorf("file is not in discovered config whitelist")
 	}
+	// A discovered config may be inside HostLens itself or be a link to
+	// private state. Apply the same protected paths as the file manager.
+	if cfg.CheckRoots([]string{abs}) != nil || strings.TrimSpace(abs) != abs {
+		return nil, 403, fmt.Errorf("protected config path")
+	}
+	before, err := os.Lstat(abs)
+	if err != nil || !before.Mode().IsRegular() {
+		return nil, 403, fmt.Errorf("regular file required")
+	}
 	f, err := os.Open(abs)
 	if err != nil {
 		return nil, 404, err
 	}
 	defer f.Close()
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		return nil, 403, fmt.Errorf("config file changed")
+	}
 
 	const maxBytes = 512 * 1024
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))

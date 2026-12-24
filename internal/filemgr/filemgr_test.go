@@ -37,14 +37,14 @@ func TestAllowedRootsAndVirtualFS(t *testing.T) {
 		t.Fatal("expected symlink escaping allowed_roots to be rejected")
 	}
 
-	// Full-FS manager must still block write to /proc, /sys, /dev
+	// No business roots means no access.
 	full := New(nil, nil, 10)
 	for _, p := range []string{"/proc", "/proc/1/status", "/sys/class", "/dev/null"} {
 		if _, err := full.ResolvePath(p, true); err == nil {
 			t.Fatalf("expected write to virtual FS %s to be rejected", p)
 		}
-		if _, err := full.ResolvePath(p, false); err != nil {
-			t.Fatalf("expected read on %s to be allowed: %v", p, err)
+		if _, err := full.ResolvePath(p, false); err == nil {
+			t.Fatalf("expected read on %s to be denied: %v", p, err)
 		}
 	}
 }

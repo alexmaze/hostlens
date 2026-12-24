@@ -150,6 +150,28 @@ func TestWebAuthFailClosedAndFullTOTPFlow(t *testing.T) {
 		t.Fatalf("expected 200 on /api/nodes with session, got %d: %s", res.Code, res.Body.String())
 	}
 
+	// Step-up grants are bound to the current session, action and node.
+	if r := doJSONReq(h, "POST", "/api/nodes/demo/upgrade", nil, sessionCookies, nil); r.Code != 428 {
+		t.Fatal(r.Code)
+	}
+	nextCode, _ := auth.GenerateTOTPCode(setupResp.Secret, time.Now().Unix()/30+1)
+	target := map[string]string{"action": "upgrade", "target": "demo", "code": nextCode}
+	if r := doJSONReq(h, "POST", "/api/auth/step-up", target, sessionCookies, nil); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	if r := doJSONReq(h, "POST", "/api/nodes/demo/upgrade", nil, sessionCookies, nil); r.Code != 404 {
+		t.Fatal(r.Code)
+	}
+	if r := doJSONReq(h, "POST", "/api/nodes/other/upgrade", nil, sessionCookies, nil); r.Code != 428 {
+		t.Fatal(r.Code)
+	}
+	if r := doJSONReq(h, "DELETE", "/api/nodes/demo", nil, sessionCookies, nil); r.Code != 428 {
+		t.Fatal(r.Code)
+	}
+	target["action"] = "delete"
+	if r := doJSONReq(h, "POST", "/api/auth/step-up", target, sessionCookies, nil); r.Code != 403 {
+		t.Fatal("reused TOTP", r.Code)
+	}
 	// 8. Logout invalidates session
 	res = doJSONReq(h, http.MethodPost, "/api/auth/logout", nil, sessionCookies, map[string]string{"Origin": "https://hostlens.example.com"})
 	if res.Code != http.StatusOK {

@@ -251,6 +251,8 @@ export interface UpgradeStatus {
 }
 
 export interface NodeView {
+  enrolled: boolean
+  rotated_at?: string
   id: string
   name: string
   group: string
@@ -313,7 +315,8 @@ export interface CreateNodeReq {
 
 export interface CreateNodeRes {
   node: NodeView
-  token: string
+  enrollment_code: string
+  expires_at: string
   install_command: string
 }
 
@@ -324,11 +327,7 @@ export interface UpdateNodeReq {
   note?: string
 }
 
-export interface RotateTokenRes {
-  node_id: string
-  token: string
-  install_command: string
-}
+export type RotateTokenRes = { node_id: string; reconnecting: true } | CreateNodeRes
 
 export interface UpgradeNodeRes {
   node_id: string

@@ -30,7 +30,9 @@ func (l LocalNodeConfig) IsEnabled() bool {
 
 type AgentConfig struct {
 	HubURL             string `yaml:"hub_url"`
-	Token              string `yaml:"token"`
+	Token              string `yaml:"token,omitempty"`
+	TokenFile          string `yaml:"token_file,omitempty"`
+	CAFile             string `yaml:"ca_file,omitempty"`
 	HeartbeatSeconds   int    `yaml:"heartbeat_seconds"`
 	SnapshotSeconds    int    `yaml:"snapshot_seconds"`
 	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
@@ -134,6 +136,7 @@ func (t TerminalConfig) EffectiveMaxSessions() int {
 }
 
 type Config struct {
+	ReleaseKeys    string            `yaml:"-"`
 	FilePath       string            `yaml:"-"`
 	Mode           string            `yaml:"mode"` // hub | agent
 	Listen         string            `yaml:"listen"`
@@ -158,7 +161,6 @@ type Config struct {
 var DefaultTrustedProxies = []string{
 	"127.0.0.0/8",
 	"::1/128",
-	"172.16.0.0/12",
 }
 
 func Default() *Config {
@@ -260,6 +262,16 @@ func Load(path string) (*Config, error) {
 			cfg.BinariesDir = abs
 		}
 	}
+	if cfg.Mode == "agent" {
+		if _, err := cfg.Agent.TLSConfig(); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.PublicURL != "" {
+		if _, err := SecureURL(cfg.PublicURL, false); err != nil {
+			return nil, err
+		}
+	}
 	return cfg, nil
 }
 
@@ -323,17 +335,14 @@ func ValidateYAML(content string, expectedMode string) (*Config, error) {
 		if hubURL == "" {
 			return nil, errors.New("Agent 模式下 agent.hub_url 不能为空")
 		}
-		u, err := url.Parse(hubURL)
-		if err != nil || u.Host == "" {
-			return nil, fmt.Errorf("agent.hub_url 格式无效: %q", hubURL)
+		if _, err := SecureURL(hubURL, true); err != nil {
+			return nil, err
 		}
-		switch strings.ToLower(u.Scheme) {
-		case "http", "https", "ws", "wss":
-		default:
-			return nil, fmt.Errorf("agent.hub_url 协议不支持: %q（仅支持 http/https/ws/wss）", u.Scheme)
+		if parsed.Agent.InsecureSkipVerify {
+			return nil, errors.New("禁止跳过证书校验")
 		}
-		if strings.TrimSpace(parsed.Agent.Token) == "" {
-			return nil, errors.New("Agent 模式下 agent.token 不能为空")
+		if parsed.Agent.Token == "" && parsed.Agent.TokenFile != "agent.token" {
+			return nil, errors.New("需要 agent.token_file: agent.token")
 		}
 		if parsed.Agent.HeartbeatSeconds < 0 {
 			return nil, errors.New("agent.heartbeat_seconds 不能为负数")
@@ -356,8 +365,7 @@ func ValidateYAML(content string, expectedMode string) (*Config, error) {
 			}
 		}
 		if pubURL := strings.TrimSpace(parsed.PublicURL); pubURL != "" {
-			u, err := url.Parse(pubURL)
-			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			if _, err := SecureURL(pubURL, false); err != nil {
 				return nil, fmt.Errorf("public_url 格式无效: %q", pubURL)
 			}
 		}
@@ -404,7 +412,7 @@ func ValidateYAML(content string, expectedMode string) (*Config, error) {
 }
 
 // WriteRawFileAtomic backs up the existing file to <path>.bak and atomically replaces
-// <path> via a temp file in the same directory, preserving original permissions.
+// <path> via a temp file in the same directory, using private permissions.
 func WriteRawFileAtomic(path string, content string) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("config file path is empty")
@@ -415,10 +423,11 @@ func WriteRawFileAtomic(path string, content string) error {
 	}
 
 	perm := os.FileMode(0o600)
-	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+	if _, err := os.Stat(path); err == nil {
 		if oldData, rerr := os.ReadFile(path); rerr == nil {
-			_ = os.WriteFile(path+".bak", oldData, perm)
+			if err := WritePrivate(path+".bak", oldData); err != nil {
+				return err
+			}
 		}
 	}
 

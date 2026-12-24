@@ -28,21 +28,21 @@ func TestExtractClientPublicIP(t *testing.T) {
 			want: "203.0.113.19",
 		},
 		{
-			name:       "xff skips private hop and returns public ip",
+			name:       "do not assume an arbitrary forwarded hop is trusted",
 			remoteAddr: "127.0.0.1:12345",
 			headers: map[string]string{
 				"X-Forwarded-For": "10.0.0.1, 203.0.113.19, 172.18.0.2",
 			},
-			want: "203.0.113.19",
+			want: "",
 		},
 		{
-			name:       "cf-connecting-ip takes precedence",
+			name:       "untrusted CF header ignored",
 			remoteAddr: "172.18.0.2:41234",
 			headers: map[string]string{
 				"CF-Connecting-IP": "203.0.113.19",
 				"X-Real-IP":        "198.51.100.52",
 			},
-			want: "203.0.113.19",
+			want: "198.51.100.52",
 		},
 		{
 			name:       "ipv4-mapped ipv6 normalized",
@@ -66,7 +66,7 @@ func TestExtractClientPublicIP(t *testing.T) {
 			for k, v := range tc.headers {
 				req.Header.Set(k, v)
 			}
-			got := extractClientPublicIP(req)
+			got := parsePublicIP(clientIPWithProxies(req, newTrustedProxyMatcher([]string{"172.18.0.2", "127.0.0.1"})))
 			if got != tc.want {
 				t.Fatalf("extractClientPublicIP() = %q, want %q", got, tc.want)
 			}

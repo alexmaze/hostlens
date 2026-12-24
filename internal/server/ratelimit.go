@@ -136,7 +136,7 @@ type trustedProxyMatcher struct {
 
 func newTrustedProxyMatcher(entries []string) *trustedProxyMatcher {
 	if len(entries) == 0 {
-		entries = []string{"127.0.0.0/8", "::1/128", "172.16.0.0/12"}
+		entries = []string{"127.0.0.0/8", "::1/128"}
 	}
 	m := &trustedProxyMatcher{}
 	for _, raw := range entries {
@@ -188,13 +188,13 @@ func clientIP(r *http.Request) string {
 func clientIPWithProxies(r *http.Request, proxies *trustedProxyMatcher) string {
 	if proxies != nil && proxies.IsTrustedRemote(r.RemoteAddr) {
 		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			if ip := parseIPOrHost(xri); ip != "" {
+			if ip := parseIPOrHost(xri); net.ParseIP(ip) != nil {
 				return ip
 			}
 		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if ip := parseIPOrHost(first); ip != "" {
+			if ip := parseIPOrHost(first); net.ParseIP(ip) != nil {
 				return ip
 			}
 		}

@@ -126,6 +126,10 @@ func (s *Server) checkCSRF(r *http.Request) bool {
 		return false
 	}
 
+	if s.cfg != nil && s.cfg.PublicURL != "" {
+		pu, err := url.Parse(s.cfg.PublicURL)
+		return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, pu.Host)
+	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
@@ -136,11 +140,7 @@ func (s *Server) checkCSRF(r *http.Request) bool {
 			}
 		}
 	}
-	if s.cfg != nil && strings.TrimSpace(s.cfg.PublicURL) != "" {
-		if pu, perr := url.Parse(s.cfg.PublicURL); perr == nil && strings.EqualFold(u.Host, pu.Host) {
-			return true
-		}
-	}
+
 	return false
 }
 
@@ -152,12 +152,25 @@ func (s *Server) wrapSecurityAndAuth(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "same-origin")
 
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") {
+		if strings.HasPrefix(p, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 
 		// Agent endpoints are authenticated by Bearer token (no cookie CSRF check)
-		if strings.HasPrefix(p, "/api/agent/") || p == "/api/health" {
+		if strings.HasPrefix(p, "/api/agent/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if !s.isSecureRequest(r) || r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) != 1 || r.Header.Get("Origin") != "" {
+				writeError(w, 401, "需要安全的 Agent 认证")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.cfg.PublicURL != "" && p != "/api/health" && !s.isSecureRequest(r) {
+			writeError(w, http.StatusForbidden, "HTTPS required")
+			return
+		}
+		if p == "/api/health" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -175,7 +188,7 @@ func (s *Server) wrapSecurityAndAuth(next http.Handler) http.Handler {
 		}
 
 		// Auth endpoints handle their own session/pending checks
-		if strings.HasPrefix(p, "/api/auth/") {
+		if strings.HasPrefix(p, "/api/auth/") && p != "/api/auth/step-up" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -538,6 +551,7 @@ func (s *Server) handleAuthChangePassword(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.steps.clear()
 	s.recordWebAuthSuccess(ip)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -629,6 +643,7 @@ func (s *Server) handleAuthRebindTOTPConfirm(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.steps.clear()
 	s.recordWebAuthSuccess(ip)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                       true,

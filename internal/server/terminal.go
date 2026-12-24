@@ -58,6 +58,10 @@ func (s *Server) checkTerminalWSOrigin(r *http.Request) bool {
 		return false
 	}
 
+	if s.cfg != nil && s.cfg.PublicURL != "" {
+		pu, err := url.Parse(s.cfg.PublicURL)
+		return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, pu.Host)
+	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
@@ -68,11 +72,7 @@ func (s *Server) checkTerminalWSOrigin(r *http.Request) bool {
 			}
 		}
 	}
-	if s.cfg != nil && strings.TrimSpace(s.cfg.PublicURL) != "" {
-		if pu, perr := url.Parse(s.cfg.PublicURL); perr == nil && strings.EqualFold(u.Host, pu.Host) {
-			return true
-		}
-	}
+
 	return false
 }
 
@@ -240,6 +240,12 @@ func (s *Server) handleNodeTerminalWS(w http.ResponseWriter, r *http.Request) {
 			case <-done:
 				return
 			case <-pingTicker.C:
+				if sv, ok := sessionFromContext(r.Context()); ok && !s.auth.SessionActive(sv.ID) {
+					exitReason.Store("登录会话已失效")
+					finish()
+					_ = conn.Close()
+					return
+				}
 				last := time.Unix(0, lastActivity.Load())
 				if time.Since(last) > idleTimeout {
 					exitReason.Store("会话空闲超时已自动断开")

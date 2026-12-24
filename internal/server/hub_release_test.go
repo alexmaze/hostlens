@@ -1,10 +1,14 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"hostlens/internal/release"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,9 +72,17 @@ func TestHubReleaseCheckAndUpgrade(t *testing.T) {
 		hex.EncodeToString(otherSum[:]), otherAsset,
 	)
 
+	pub, key, _ := ed25519.GenerateKey(nil)
+	der, _ := x509.MarshalPKIXPublicKey(pub)
+	if err := os.WriteFile(filepath.Join(tmpDir, "test.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := json.Marshal(release.Manifest{KeyID: "test", Version: "9.9.9", Commit: "abcdef1", Assets: map[string]release.Asset{
+		selfAsset: {Size: int64(len(newSelfBytes)), SHA256: hex.EncodeToString(selfSum[:])}, otherAsset: {Size: int64(len(newOtherBytes)), SHA256: hex.EncodeToString(otherSum[:])}}})
+	sig := ed25519.Sign(key, manifest)
 	var apiHits atomic.Int32
 	var ghSrv *httptest.Server
-	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ghSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/alexmaze/hostlens/releases/latest":
 			apiHits.Add(1)
@@ -81,12 +93,17 @@ func TestHubReleaseCheckAndUpgrade(t *testing.T) {
 				HTMLURL:     "https://github.com/alexmaze/hostlens/releases/tag/v9.9.9",
 				PublishedAt: "2026-12-22T01:00:00Z",
 				Assets: []ghReleaseAsset{
+					{Name: "manifest.json", BrowserDownloadURL: ghSrv.URL + "/manifest.json"}, {Name: "manifest.sig", BrowserDownloadURL: ghSrv.URL + "/manifest.sig"},
 					{Name: selfAsset, BrowserDownloadURL: ghSrv.URL + "/dl/" + selfAsset},
 					{Name: otherAsset, BrowserDownloadURL: ghSrv.URL + "/dl/" + otherAsset},
 					{Name: "checksums.txt", BrowserDownloadURL: ghSrv.URL + "/dl/checksums.txt"},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(rel)
+		case "/manifest.json":
+			w.Write(manifest)
+		case "/manifest.sig":
+			w.Write(sig)
 		case "/dl/" + selfAsset:
 			_, _ = w.Write(newSelfBytes)
 		case "/dl/" + otherAsset:
@@ -100,6 +117,7 @@ func TestHubReleaseCheckAndUpgrade(t *testing.T) {
 	defer ghSrv.Close()
 
 	cfg := config.Default()
+	cfg.ReleaseKeys = tmpDir
 	cfg.DataDir = filepath.Join(tmpDir, "data")
 	cfg.MetaFile = filepath.Join(cfg.DataDir, "meta.json")
 	cfg.BinariesDir = distDir
@@ -119,6 +137,8 @@ func TestHubReleaseCheckAndUpgrade(t *testing.T) {
 	defer srv.Close()
 	srv.disableAuthForTest = true
 	srv.hubReleases.apiBaseURL = ghSrv.URL
+	srv.hubReleases.apiClient = ghSrv.Client()
+	srv.hubReleases.dlClient = ghSrv.Client()
 	srv.hubReleases.selfExePath = func() (string, error) { return fakeExe, nil }
 
 	restarted := make(chan struct{}, 1)

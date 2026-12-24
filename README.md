@@ -14,7 +14,7 @@
 - **多节点服务器总览**
   - 实时汇总各节点在线状态、CPU、内存、磁盘、系统负载、公网 IP 及架构信息。
   - **按需采集机制**：有用户访问控制台时高频刷新，无活跃访问时自动进入低功耗休眠模式。
-  - **一键接入与远程升级**：在控制台创建节点即可生成幂等安装脚本（自动识别 `amd64` / `arm64` 并注册 systemd 服务），支持向在线 Agent 一键推送跨架构二进制升级。
+  - **安全注册与远程升级**：使用短时注册码接入节点，跨架构升级前由 Hub 和 Agent 分别验证发布签名。
 - **服务全景与项目聚合**
   - 自动关联 Docker 容器、Caddy 反向代理规则、宿主机扫描目录（`scan_dirs`）与 Git 仓库状态，支持为服务添加自定义备注与元信息。
 - **域名与反代视图**
@@ -63,9 +63,11 @@ make build
 如需本地构建跨架构发行包（`linux/amd64`、`linux/arm64`）：
 
 ```bash
-# 同时构建前端与 amd64/arm64 静态二进制到 dist-bins/，生成 checksums.txt 并更新 bin/hostlens
-make build-release
+# 同时构建前端与 amd64/arm64 静态二进制到 dist-bins/，生成 checksums.txt 并签名
+make build-release VERSION=0.7.0 SIGNING_KEY="$HOME/hostlens-keys/local-1.key" KEY_ID=local-1
 ```
+
+首次发布前请阅读[签名配置与逐台迁移手册](deploy/security.md)，准备独立验证程序、公钥和受保护的签名环境。
 
 #### 标准发布与更新流程（GitHub Actions + Hub 拉取更新）
 
@@ -79,7 +81,7 @@ make build-release
    - **Web 控制台**：在「服务器总览」页面点击「检查更新」，检测到新版本后直接在本机 Hub 卡片点击「更新至 vX.Y.Z」。
    - **命令行脚本**：
      ```bash
-     ./scripts/update-hub.sh          # 拉取最新 Release 并校验 SHA256、更新 dist-bins/ 与 bin/hostlens 并重启服务
+     ./scripts/update-hub.sh          # 拉取最新 Release 并验签、校验 SHA256、更新 dist-bins/ 与 bin/hostlens 并重启服务
      ./scripts/update-hub.sh --version v0.5.0
      ```
 
@@ -104,33 +106,19 @@ cp config.example.yaml config.yaml
 ./bin/hostlens -config config.yaml
 ```
 
-默认监听 `http://0.0.0.0:3083`。
+请配置实际 HTTPS `public_url` 和 Caddy 反向代理。示例仅监听回环地址，Docker 代理需单独配置监听地址、防火墙和可信代理。
 
 ---
 
 ## 接入远程节点（Agent 模式）
 
-### 方式一：控制台一键安装（推荐）
+先按[部署手册](deploy/security.md)安装可信验证程序、公钥和已签名的 Agent。新节点在控制台创建后执行下方命令，按提示输入单次注册码。旧节点使用手册中的原地迁移流程，不需重新创建节点。
 
-1. 确保已执行 `make build-release` 生成 `dist-bins/hostlens-linux-{amd64,arm64}`（或将对应二进制放入 `binaries_dir` 目录）。
-2. 在 Web 控制台进入 **「服务器总览」** -> **「添加服务器」**，填写节点名称与分组。
-3. 复制生成的一键安装命令，在目标 Linux 服务器上以 `root` 或 `sudo` 执行。脚本会自动下载对应架构二进制至 `/usr/local/bin/hostlens`，生成 `/etc/hostlens/agent.yaml`，并启用 `hostlens-agent.service`。
-
-### 方式二：手动启动 Agent
-
-```bash
-./bin/hostlens -mode agent \
-  -hub https://hostlens.example.com \
-  -token <YOUR_NODE_TOKEN>
+```sh
+sudo /usr/local/bin/hostlens -config /etc/hostlens/agent.yaml -hub https://hostlens.example.com enroll
 ```
 
-也可以通过单独的 YAML 配置文件启动：
-
-```bash
-./bin/hostlens -config /etc/hostlens/agent.yaml
-```
-
----
+注册码有效期为 5 分钟，使用一次即失效。长期通信凭据单独保存在 agent.token。新节点默认只开放监控与日志，额外权限通过[节点本地策略](deploy/policy.example.yaml)授予。打开终端、写文件、升级等操作需要 TOTP，授权绑定会话、节点和操作类别，最多持续 5 分钟。创建、删除、重发、撤销、轮换和批量升级使用一次性授权。
 
 ## 配置说明
 
@@ -141,19 +129,19 @@ cp config.example.yaml config.yaml
 mode: "hub"
 
 # Hub 监听地址
-listen: "0.0.0.0:3083"
+listen: "127.0.0.1:3083"
 
 # 数据存储目录（存放节点信息、认证信息与审计日志；默认取 meta_file 所在目录）
 data_dir: "./data"
 
-# 对外访问地址（用于生成 Agent 一键安装脚本；留空则根据请求头自动推导）
+# Hub 必填，固定 HTTPS 地址
 public_url: "https://hostlens.example.com"
 
-# 可信反向代理 IP/CIDR（默认信任 127.0.0.0/8, ::1/128, 172.16.0.0/12）
+# 可信反向代理 IP/CIDR（默认信任 127.0.0.0/8, ::1/128）
 trusted_proxies:
   - "127.0.0.0/8"
   - "::1/128"
-  - "172.16.0.0/12"
+  # Docker 代理请添加实际固定地址
 
 # 跨架构二进制目录（供 Hub 向 Agent 分发与升级）
 binaries_dir: "./dist-bins"
@@ -177,7 +165,7 @@ local_node:
 # Agent 模式专属配置
 agent:
   hub_url: "https://hostlens.example.com"
-  token: ""
+  token_file: "agent.token"
   heartbeat_seconds: 5
   snapshot_seconds: 30
   insecure_skip_verify: false
@@ -211,7 +199,7 @@ hostlens [flags]
 | `-mode` | 覆盖运行模式（`hub` \| `agent`） | 配置文件中的值 |
 | `-listen` | 覆盖 Hub 监听地址 | 配置文件中的值 |
 | `-hub` | 覆盖 Agent 连接的 Hub URL | 配置文件中的值 |
-| `-token` | 覆盖 Agent 认证 Token | 配置文件中的值 |
+| `-ca-file` | Agent 私有 CA 文件 | 系统信任库 |
 | `-version` | 打印版本号并退出 | `false` |
 
 ### 认证与应急管理子命令
@@ -246,7 +234,7 @@ sudo systemctl enable --now hostlens
 
 仓库中提供了 Caddy 配置片段 [`deploy/caddy-snippet.Caddyfile`](deploy/caddy-snippet.Caddyfile)。
 
-> **注意**：`/api/agent/*` 路径用于远程 Agent 隧道连接、安装脚本和二进制分发，由节点专属 Bearer Token 鉴权，因此需配置独立 `handle` 块并保留 `Authorization` 请求头，且建议设置 `flush_interval -1` 以支持 WebSocket 与日志流实时传输。
+> **注意**：`/api/agent/*` 路径用于远程 Agent 隧道连接、注册、文件流和二进制分发，注册使用一次性凭据，其他接口使用独立节点 Bearer Token，因此需配置独立 `handle` 块并保留 `Authorization` 请求头，且建议设置 `flush_interval -1` 以支持 WebSocket 与日志流实时传输。
 
 ---
 

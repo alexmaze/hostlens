@@ -37,7 +37,9 @@ func TestSubscriptionEncryptedRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = store.Create(node.CreateNodeReq{ID: "relay", Name: "relay"}); err != nil {
+	if _, code, err := store.Create(node.CreateNodeReq{ID: "relay", Name: "relay"}); err != nil {
+		t.Fatal(err)
+	} else if _, err := store.Enroll(code, CredentialHash("relay")); err != nil {
 		t.Fatal(err)
 	}
 	hub := NewHub(store)
@@ -52,7 +54,8 @@ func TestSubscriptionEncryptedRoundtrip(t *testing.T) {
 		if e != nil {
 			return
 		}
-		hub.ServeAgent("relay", ws, "")
+		rec, _ := store.Get("relay")
+		hub.ServeAuthenticated(rec, ws, "", func(string) {})
 	}))
 	defer server.Close()
 	cfg := server.Client().Transport.(*http.Transport).TLSClientConfig
@@ -69,24 +72,17 @@ func TestSubscriptionEncryptedRoundtrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	for {
-		if _, e := hub.getSession("relay"); e == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatal(ctx.Err())
-		}
-		time.Sleep(time.Millisecond)
+	if _, err = hub.DialSubscription(ctx, "relay", "example.org:443"); !errors.Is(err, subhub.ErrRelayOffline) {
+		t.Fatal("relay exposed before hello")
 	}
-	if _, err = hub.DialSubscription(ctx, "relay", "example.org:443"); !errors.Is(err, subhub.ErrRelayUnsupported) {
-		t.Fatal("unsupported agent accepted")
-	}
-	hello, _ := json.Marshal(HelloPayload{Capabilities: []string{CapSubscription}})
+	hello, _ := json.Marshal(HelloPayload{Capabilities: []string{CapSubscription, CapSigned, CapSecure}})
 	if err = ws.WriteJSON(Envelope{Type: TypeHello, Payload: hello}); err != nil {
 		t.Fatal(err)
 	}
-	sess, _ := hub.getSession("relay")
-	for !sess.supportsSubscription.Load() {
+	for {
+		if sess, err := hub.getSession("relay"); err == nil && sess.supportsSubscription.Load() {
+			break
+		}
 		if ctx.Err() != nil {
 			t.Fatal(ctx.Err())
 		}

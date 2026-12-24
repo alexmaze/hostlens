@@ -39,6 +39,8 @@ type transferSession struct {
 	// Signals that Agent has connected to the transfer endpoint:
 	connectedCh chan struct{}
 	once        sync.Once
+	taken       bool
+	body        io.Closer
 }
 
 func (ts *transferSession) finish(err error) {
@@ -83,10 +85,10 @@ func (b *transferBroker) take(id, nodeID string, dir transferDirection) (*transf
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ts, ok := b.sessions[id]
-	if !ok || ts.nodeID != nodeID || ts.direction != dir {
+	if !ok || ts.nodeID != nodeID || ts.direction != dir || ts.taken {
 		return nil, false
 	}
-	delete(b.sessions, id)
+	ts.taken = true
 	return ts, true
 }
 
@@ -596,6 +598,13 @@ func (s *Server) handleAgentTransferPush(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	s.transfers.mu.Lock()
+	ts.body = r.Body
+	active := s.transfers.sessions[tid] == ts
+	s.transfers.mu.Unlock()
+	if !active {
+		return
+	}
 	select {
 	case ts.agentBodyCh <- r.Body:
 	case <-r.Context().Done():
@@ -631,4 +640,26 @@ func (s *Server) handleAgentTransferPull(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-Accel-Buffering", "no")
 	_, err := io.Copy(w, ts.browserBody)
 	ts.finish(err)
+}
+
+func (b *transferBroker) revoke(id string) {
+	b.mu.Lock()
+	var bodies []io.Closer
+	for key, ts := range b.sessions {
+		if ts.nodeID != id {
+			continue
+		}
+		delete(b.sessions, key)
+		ts.finish(tunnel.ErrSessionDone)
+		if ts.body != nil {
+			bodies = append(bodies, ts.body)
+		}
+		if r, ok := ts.browserBody.(io.Closer); ok {
+			bodies = append(bodies, r)
+		}
+	}
+	b.mu.Unlock()
+	for _, r := range bodies {
+		_ = r.Close()
+	}
 }

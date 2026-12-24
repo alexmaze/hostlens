@@ -20,6 +20,7 @@ import (
 
 	"hostlens/internal/config"
 	"hostlens/internal/node"
+	"hostlens/internal/release"
 	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
 )
@@ -76,11 +77,20 @@ type hubReleaseManager struct {
 	upgrade  *node.UpgradeStatus
 }
 
+func releaseRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" || len(via) >= 5 {
+		return http.ErrUseLastResponse
+	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
 func newHubReleaseManager() *hubReleaseManager {
 	return &hubReleaseManager{
 		apiBaseURL:  defaultGitHubAPI,
-		apiClient:   &http.Client{Timeout: 15 * time.Second},
-		dlClient:    &http.Client{Timeout: 5 * time.Minute},
+		apiClient:   &http.Client{Timeout: 15 * time.Second, CheckRedirect: releaseRedirect},
+		dlClient:    &http.Client{Timeout: 5 * time.Minute, CheckRedirect: releaseRedirect},
 		selfExePath: tunnel.SelfBinaryPath,
 	}
 }
@@ -241,6 +251,9 @@ func (m *hubReleaseManager) downloadToTemp(
 	rawURL, destDir, expectedSHA string,
 ) (string, string, error) {
 	dlURL := applyDownloadProxy(rawURL, cfg.EffectiveProxyURL())
+	if !strings.HasPrefix(dlURL, "https://") {
+		return "", "", fmt.Errorf("HTTPS release URL required")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return "", "", err
@@ -278,13 +291,16 @@ func (m *hubReleaseManager) downloadToTemp(
 	}()
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), resp.Body)
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, release.MaxSize+1))
 	closeErr := tmp.Close()
 	if err != nil {
 		return "", "", fmt.Errorf("写入文件失败: %w", err)
 	}
 	if closeErr != nil {
 		return "", "", fmt.Errorf("关闭文件失败: %w", closeErr)
+	}
+	if written > release.MaxSize {
+		return "", "", fmt.Errorf("发布包超过大小限制")
 	}
 	if written == 0 {
 		return "", "", fmt.Errorf("下载的文件为空")
@@ -302,8 +318,11 @@ func (m *hubReleaseManager) downloadToTemp(
 	return tmpPath, actualSHA, nil
 }
 
-func (m *hubReleaseManager) fetchChecksums(ctx context.Context, cfg config.ReleaseConfig, rawURL string) (map[string]string, error) {
+func (m *hubReleaseManager) fetchMetadata(ctx context.Context, cfg config.ReleaseConfig, rawURL string) ([]byte, error) {
 	dlURL := applyDownloadProxy(rawURL, cfg.EffectiveProxyURL())
+	if !strings.HasPrefix(dlURL, "https://") {
+		return nil, fmt.Errorf("HTTPS release URL required")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return nil, err
@@ -315,13 +334,13 @@ func (m *hubReleaseManager) fetchChecksums(ctx context.Context, cfg config.Relea
 
 	resp, err := m.apiClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("下载 checksums.txt 失败: %w", err)
+		return nil, fmt.Errorf("下载签名清单 失败: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载 checksums.txt 返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("下载签名清单 返回 HTTP %d", resp.StatusCode)
 	}
-	return parseChecksums(io.LimitReader(resp.Body, 256*1024)), nil
+	return io.ReadAll(io.LimitReader(resp.Body, 16385))
 }
 
 func copyFileWithMode(src, dst string, mode os.FileMode) error {
@@ -420,6 +439,7 @@ func (s *Server) setHubUpgradeFailed(startedAt, errMsg string) {
 		s.hubReleases.upgrade.Message = errMsg
 		s.hubReleases.upgrade.UpdatedAt = time.Now().Format(time.RFC3339)
 	}
+	s.nodeEvent("hub_upgrade_failed", s.cfg.LocalNode.ID, "")
 	log.Printf("[hub-upgrade] failed: %s", errMsg)
 }
 
@@ -458,15 +478,24 @@ func (s *Server) runHubUpgrade(startedAt, requestedTag string) {
 		return
 	}
 
-	var checksums map[string]string
-	if csAsset, ok := assets["checksums.txt"]; ok {
-		checksums, err = s.hubReleases.fetchChecksums(ctx, s.cfg.Release, csAsset.BrowserDownloadURL)
+	var proof release.Proof
+	for name, dst := range map[string]*[]byte{"manifest.json": &proof.Data, "manifest.sig": &proof.Signature} {
+		a, ok := assets[name]
+		if !ok {
+			s.setHubUpgradeFailed(startedAt, "缺少 "+name)
+			return
+		}
+		*dst, err = s.hubReleases.fetchMetadata(ctx, s.cfg.Release, a.BrowserDownloadURL)
 		if err != nil {
 			s.setHubUpgradeFailed(startedAt, err.Error())
 			return
 		}
 	}
-
+	manifest, err := proof.Verify(s.cfg.ReleaseKeys, targetVer, version.Version)
+	if err != nil {
+		s.setHubUpgradeFailed(startedAt, err.Error())
+		return
+	}
 	exePath, err := s.hubReleases.selfExePath()
 	if err != nil {
 		s.setHubUpgradeFailed(startedAt, fmt.Sprintf("定位 Hub 二进制路径失败: %v", err))
@@ -503,12 +532,21 @@ func (s *Server) runHubUpgrade(startedAt, requestedTag string) {
 		if name != selfAssetName && s.cfg.BinariesDir != "" {
 			destDir = s.cfg.BinariesDir
 		}
-		tmpPath, sha, derr := s.hubReleases.downloadToTemp(ctx, s.cfg.Release, asset.BrowserDownloadURL, destDir, checksums[name])
+		signed, ok := manifest.Assets[name]
+		if !ok {
+			s.setHubUpgradeFailed(startedAt, "签名清单缺少 "+name)
+			return
+		}
+		tmpPath, sha, derr := s.hubReleases.downloadToTemp(ctx, s.cfg.Release, asset.BrowserDownloadURL, destDir, signed.SHA256)
 		if derr != nil {
 			s.setHubUpgradeFailed(startedAt, fmt.Sprintf("下载 %s 失败: %v", name, derr))
 			return
 		}
 		downloaded[name] = tmpPath
+		if err := manifest.Check(name, tmpPath); err != nil {
+			s.setHubUpgradeFailed(startedAt, err.Error())
+			return
+		}
 		if name == selfAssetName {
 			selfSHA = sha
 		}
@@ -523,7 +561,7 @@ func (s *Server) runHubUpgrade(startedAt, requestedTag string) {
 		s.setHubUpgradeFailed(startedAt, fmt.Sprintf("新二进制冒烟测试失败: %v (%s)", err, strings.TrimSpace(string(out))))
 		return
 	}
-	if !strings.Contains(strings.ToLower(string(out)), "hostlens") {
+	if fields := strings.Fields(string(out)); len(fields) < 2 || fields[0] != "hostlens" || fields[1] != "v"+targetVer {
 		s.setHubUpgradeFailed(startedAt, fmt.Sprintf("新二进制输出异常: %q", strings.TrimSpace(string(out))))
 		return
 	}
@@ -548,6 +586,10 @@ func (s *Server) runHubUpgrade(startedAt, requestedTag string) {
 				}
 				downloaded[name] = ""
 			}
+		}
+		if err := proof.Save(s.cfg.BinariesDir); err != nil {
+			s.setHubUpgradeFailed(startedAt, err.Error())
+			return
 		}
 	}
 

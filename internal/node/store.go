@@ -28,21 +28,24 @@ var (
 )
 
 type NodeRecord struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Group        string   `json:"group"`
-	Tags         []string `json:"tags"`
-	Note         string   `json:"note"`
-	TokenHash    string   `json:"token_hash,omitempty"`
-	IsLocal      bool     `json:"is_local"`
-	AgentVersion string   `json:"agent_version,omitempty"`
-	BinarySHA256 string   `json:"binary_sha256,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	OS           string   `json:"os,omitempty"`
-	Arch         string   `json:"arch,omitempty"`
-	Hostname     string   `json:"hostname,omitempty"`
-	CreatedAt    string   `json:"created_at"`
-	LastSeenAt   string   `json:"last_seen_at,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Group             string   `json:"group"`
+	Tags              []string `json:"tags"`
+	Note              string   `json:"note"`
+	EnrollmentHash    string   `json:"enrollment_hash,omitempty"`
+	EnrollmentExpires int64    `json:"enrollment_expires,omitempty"`
+	RotatedAt         string   `json:"rotated_at,omitempty"`
+	TokenHash         string   `json:"token_hash,omitempty"`
+	IsLocal           bool     `json:"is_local"`
+	AgentVersion      string   `json:"agent_version,omitempty"`
+	BinarySHA256      string   `json:"binary_sha256,omitempty"`
+	Capabilities      []string `json:"capabilities,omitempty"`
+	OS                string   `json:"os,omitempty"`
+	Arch              string   `json:"arch,omitempty"`
+	Hostname          string   `json:"hostname,omitempty"`
+	CreatedAt         string   `json:"created_at"`
+	LastSeenAt        string   `json:"last_seen_at,omitempty"`
 }
 
 type NodeCounts struct {
@@ -62,6 +65,8 @@ type UpgradeStatus struct {
 }
 
 type NodeView struct {
+	RotatedAt               string              `json:"rotated_at,omitempty"`
+	Enrolled                bool                `json:"enrolled"`
 	ID                      string              `json:"id"`
 	Name                    string              `json:"name"`
 	Group                   string              `json:"group"`
@@ -179,6 +184,9 @@ func (s *Store) load() error {
 		s.nodes[rec.ID] = rec
 		// Load persisted snapshot cache if present
 		if cRaw, err := os.ReadFile(s.snapshotPath(rec.ID)); err == nil && len(cRaw) > 0 {
+			if err := os.Chmod(s.snapshotPath(rec.ID), 0600); err != nil {
+				return err
+			}
 			var dc nodeDiskCache
 			if json.Unmarshal(cRaw, &dc) == nil {
 				s.cache[rec.ID] = &dc
@@ -218,7 +226,7 @@ func (s *Store) saveCacheAsync(nodeID string, dc nodeDiskCache) {
 		return
 	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err == nil {
+	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
 		_ = os.Rename(tmp, p)
 	}
 }
@@ -279,7 +287,6 @@ func (s *Store) Create(req CreateNodeReq) (NodeRecord, string, error) {
 		id = id + "-" + randomHex(2)
 	}
 
-	rawToken := "hl_" + randomHex(24)
 	group := strings.TrimSpace(req.Group)
 	if group == "" {
 		group = "default"
@@ -290,15 +297,16 @@ func (s *Store) Create(req CreateNodeReq) (NodeRecord, string, error) {
 	}
 
 	rec := &NodeRecord{
-		ID:        id,
-		Name:      name,
-		Group:     group,
-		Tags:      tags,
-		Note:      strings.TrimSpace(req.Note),
-		TokenHash: hashToken(rawToken),
+		ID:    id,
+		Name:  name,
+		Group: group,
+		Tags:  tags,
+		Note:  strings.TrimSpace(req.Note),
+
 		IsLocal:   false,
 		CreatedAt: time.Now().Format(time.RFC3339),
 	}
+	rawToken := rec.issueEnrollment()
 	s.nodes[id] = rec
 	if err := s.saveNodesLocked(); err != nil {
 		delete(s.nodes, id)
@@ -337,25 +345,6 @@ func (s *Store) Update(id string, req UpdateNodeReq) (NodeRecord, error) {
 	return *rec, nil
 }
 
-func (s *Store) RotateToken(id string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, ok := s.nodes[id]
-	if !ok {
-		return "", ErrNotFound
-	}
-	if rec.IsLocal {
-		return "", ErrIsLocal
-	}
-	rawToken := "hl_" + randomHex(24)
-	rec.TokenHash = hashToken(rawToken)
-	if err := s.saveNodesLocked(); err != nil {
-		return "", err
-	}
-	return rawToken, nil
-}
-
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -368,10 +357,14 @@ func (s *Store) Delete(id string) error {
 		return ErrIsLocal
 	}
 	delete(s.nodes, id)
+	if err := s.saveNodesLocked(); err != nil {
+		s.nodes[id] = rec
+		return err
+	}
 	delete(s.online, id)
 	delete(s.cache, id)
 	_ = os.Remove(s.snapshotPath(id))
-	return s.saveNodesLocked()
+	return nil
 }
 
 func (s *Store) Get(id string) (NodeRecord, bool) {
@@ -542,25 +535,25 @@ func hasCapability(caps []string, target string) bool {
 func (s *Store) buildViewLocked(rec *NodeRecord) NodeView {
 	caps := make([]string, len(rec.Capabilities))
 	copy(caps, rec.Capabilities)
-	v := NodeView{
-		ID:                  rec.ID,
-		Name:                rec.Name,
-		Group:               rec.Group,
-		Tags:                rec.Tags,
-		Note:                rec.Note,
-		IsLocal:             rec.IsLocal,
-		Online:              s.online[rec.ID],
-		AgentVersion:        rec.AgentVersion,
-		BinarySHA256:        rec.BinarySHA256,
+	v := NodeView{RotatedAt: rec.RotatedAt, Enrolled: rec.TokenHash != "",
+		ID:                   rec.ID,
+		Name:                 rec.Name,
+		Group:                rec.Group,
+		Tags:                 rec.Tags,
+		Note:                 rec.Note,
+		IsLocal:              rec.IsLocal,
+		Online:               s.online[rec.ID],
+		AgentVersion:         rec.AgentVersion,
+		BinarySHA256:         rec.BinarySHA256,
 		Capabilities:         caps,
-		SupportsSelfUpgrade:  hasCapability(rec.Capabilities, "self_upgrade"),
-		SupportsConfigManage: rec.IsLocal || hasCapability(rec.Capabilities, "hostlens_config"),
-		SupportsFileManager:  rec.IsLocal || hasCapability(rec.Capabilities, "file_manager"),
+		SupportsSelfUpgrade:  hasCapability(rec.Capabilities, "self_upgrade") && hasCapability(rec.Capabilities, "signed_upgrade_v1"),
+		SupportsConfigManage: rec.IsLocal || (hasCapability(rec.Capabilities, "hostlens_config") && hasCapability(rec.Capabilities, "verified_tls_v1")),
+		SupportsFileManager:  rec.IsLocal || (hasCapability(rec.Capabilities, "file_manager") && hasCapability(rec.Capabilities, "verified_tls_v1")),
 		OS:                   rec.OS,
-		Arch:                rec.Arch,
-		Hostname:            rec.Hostname,
-		CreatedAt:           rec.CreatedAt,
-		LastSeenAt:          rec.LastSeenAt,
+		Arch:                 rec.Arch,
+		Hostname:             rec.Hostname,
+		CreatedAt:            rec.CreatedAt,
+		LastSeenAt:           rec.LastSeenAt,
 	}
 	if dc := s.cache[rec.ID]; dc != nil {
 		v.LastSnapshotAt = dc.LastSnapshotAt

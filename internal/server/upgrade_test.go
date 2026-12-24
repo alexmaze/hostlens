@@ -1,6 +1,12 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
+	"hostlens/internal/release"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -59,6 +65,29 @@ func TestEnrichNodeView(t *testing.T) {
 		AgentVersion: "0.2.2",
 	}
 	s.enrichNodeView(&v1)
+	if v1.UpdateAvailable || v1.UpdateUnavailableReason == "" {
+		t.Fatal("unsigned Hub executable must not be distributed")
+	}
+	cfg.ReleaseKeys = t.TempDir()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	der, _ := x509.MarshalPKIXPublicKey(pub)
+	if err := os.WriteFile(filepath.Join(cfg.ReleaseKeys, "test.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		if err := os.WriteFile(filepath.Join(cfg.BinariesDir, "hostlens-linux-"+arch), []byte(arch), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proof, err := release.Sign(cfg.BinariesDir, "test", version.Version, "test", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = proof.Save(cfg.BinariesDir); err != nil {
+		t.Fatal(err)
+	}
+	v1.UpdateUnavailableReason = ""
+	s.enrichNodeView(&v1)
 	if !v1.UpdateAvailable || v1.UpdateReason != "version" {
 		t.Fatalf("expected version update available, got %+v", v1)
 	}
@@ -96,6 +125,9 @@ func TestEnrichNodeView(t *testing.T) {
 	otherArch := "arm64"
 	if runtime.GOARCH == "arm64" {
 		otherArch = "amd64"
+	}
+	if err := os.Remove(filepath.Join(cfg.BinariesDir, "hostlens-linux-"+otherArch)); err != nil {
+		t.Fatal(err)
 	}
 	v3 := node.NodeView{
 		ID:           "node-other-arch",

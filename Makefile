@@ -39,11 +39,12 @@ build-go:
 
 # 编译跨架构二进制到 dist-bins/，供 Hub 向不同架构（amd64/arm64）的远程服务器分发
 build-release: build-web
+	@test -n "$(SIGNING_KEY)" -a -n "$(KEY_ID)" || { echo "Set SIGNING_KEY and KEY_ID for signed releases"; exit 1; }
 	mkdir -p bin dist-bins
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o dist-bins/hostlens-linux-amd64 ./cmd/hostlens
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$(LDFLAGS)" -o dist-bins/hostlens-linux-arm64 ./cmd/hostlens
 	cd dist-bins && sha256sum hostlens-linux-amd64 hostlens-linux-arm64 > checksums.txt
-	cp dist-bins/hostlens-linux-amd64 bin/hostlens.new && mv -f bin/hostlens.new bin/hostlens
+	go run ./cmd/sign-release dist-bins "$(KEY_ID)" "$(VERSION)" "$(GIT_COMMIT)" < "$(SIGNING_KEY)"
 
 # 打 SemVer Git Tag 并推送到 origin 触发 GitHub Actions 发布
 # 用法: make release [BUMP=patch|minor|major] [RELEASE_VERSION=0.5.0] [DRY_RUN=1] [NO_PUSH=1]

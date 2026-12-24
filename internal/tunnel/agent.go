@@ -2,12 +2,12 @@ package tunnel
 
 import (
 	"context"
-	"crypto/tls"
+
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
+
 	"os"
 	"runtime"
 	"strings"
@@ -25,12 +25,15 @@ import (
 )
 
 type Agent struct {
-	cfg        *config.Config
-	docker     *collector.DockerCollector
-	host       *collector.HostCollector
-	aggregator *collector.Aggregator
-	files      *filemgr.Manager
-	term       *terminal.Manager
+	cfg         *config.Config
+	permissions config.Permissions
+	policyErr   error
+	rotation    sync.Mutex
+	docker      *collector.DockerCollector
+	host        *collector.HostCollector
+	aggregator  *collector.Aggregator
+	files       *filemgr.Manager
+	term        *terminal.Manager
 
 	snapMu    sync.RWMutex
 	snapCache collector.Snapshot
@@ -46,12 +49,13 @@ func NewAgent(cfg *config.Config) *Agent {
 	if err != nil {
 		log.Printf("[agent] warning: compute self binary sha256: %v", err)
 	}
-	return &Agent{
+	policy, policyErr := cfg.LoadPolicy()
+	return &Agent{permissions: policy.Permissions, policyErr: policyErr,
 		cfg:          cfg,
 		docker:       docker,
 		host:         collector.NewHostCollector(cfg.PublicIPURL),
 		aggregator:   collector.NewAggregator(cfg, docker, nil),
-		files:        filemgr.New(cfg.FileManager.AllowedRoots, cfg.ScanDirs, cfg.FileManager.MaxUploadMB),
+		files:        filemgr.New(policy.AllowedRoots, nil, cfg.FileManager.MaxUploadMB),
 		term:         terminal.NewManager(cfg.Terminal, cfg.DockerSocket),
 		binarySHA256: selfSHA,
 	}
@@ -68,6 +72,17 @@ func (a *Agent) getSnapshot(ctx context.Context, force bool) collector.Snapshot 
 		a.snapMu.RUnlock()
 	}
 	snap := a.aggregator.Build(ctx)
+	if !a.permissions.ConfigRead {
+		// Both the domain list and the project list contain copies of each route.
+		for i := range snap.Domains {
+			snap.Domains[i].RawBlock = ""
+		}
+		for _, project := range snap.Projects {
+			for j := range project.Domains {
+				project.Domains[j].RawBlock = ""
+			}
+		}
+	}
 	a.snapMu.Lock()
 	a.snapCache = snap
 	a.snapAt = time.Now()
@@ -80,8 +95,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.cfg.Agent.Token == "" {
-		return fmt.Errorf("agent.token is required")
+	if a.policyErr != nil {
+		return a.policyErr
+	}
+	if _, err := a.cfg.Agent.TLSConfig(); err != nil {
+		return err
+	}
+	if _, err := a.cfg.AgentToken(); err != nil {
+		return err
 	}
 
 	backoff := time.Second
@@ -112,16 +133,44 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
-	dialer := websocket.Dialer{
-		HandshakeTimeout: 15 * time.Second,
+	tc, err := a.cfg.Agent.TLSConfig()
+	if err != nil {
+		return err
 	}
-	if a.cfg.Agent.InsecureSkipVerify {
-		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	if !strings.HasPrefix(wsURL, "wss://") {
+		return fmt.Errorf("WSS required")
+	}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, TLSClientConfig: tc}
+	token, err := a.cfg.AgentToken()
+	if err != nil {
+		return err
+	}
+	next := a.cfg.LocalFile("agent.token.next")
+	pending := false
+	if a.cfg.FilePath != "" {
+		if b, e := os.ReadFile(next); e == nil {
+			token = string(b)
+			pending = true
+		} else if !os.IsNotExist(e) {
+			return e
+		}
 	}
 	header := http.Header{}
-	header.Set("Authorization", "Bearer "+a.cfg.Agent.Token)
-
+	header.Set("Authorization", "Bearer "+token)
 	conn, resp, err := dialer.DialContext(ctx, wsURL, header)
+	if err != nil && pending && resp != nil && resp.StatusCode == 401 {
+		// Only discard an uncommitted candidate after confirming the old token.
+		old, e := a.cfg.AgentToken()
+		if e != nil {
+			return e
+		}
+		header.Set("Authorization", "Bearer "+old)
+		conn, resp, err = dialer.DialContext(ctx, wsURL, header)
+		if err == nil {
+			pending = false
+			_ = os.Remove(next)
+		}
+	}
 	if err != nil {
 		if resp != nil {
 			return fmt.Errorf("dial %s: HTTP %d: %w", wsURL, resp.StatusCode, err)
@@ -129,6 +178,14 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		return fmt.Errorf("dial %s: %w", wsURL, err)
 	}
 	defer conn.Close()
+	if !verifiedTunnel(conn.NetConn()) {
+		return fmt.Errorf("unverified agent tunnel")
+	}
+	if pending {
+		if err := os.Rename(next, a.cfg.LocalFile("agent.token")); err != nil {
+			return err
+		}
+	}
 
 	log.Printf("[agent] connected to hub %s (version=%s)", wsURL, version.Version)
 
@@ -155,11 +212,7 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 
 	// Send initial hello
 	hostname, _ := os.Hostname()
-	caps := []string{CapSelfUpgrade, CapHostLensConfig, CapFileManager, CapAdaptiveReport, CapTerminal, CapXray}
-	secure := !a.cfg.Agent.InsecureSkipVerify && verifiedTunnel(conn.NetConn())
-	if secure {
-		caps = append(caps, CapSubscription)
-	}
+	caps := a.capabilities()
 	helloRaw, _ := json.Marshal(HelloPayload{
 		Version:      version.Version,
 		BinarySHA256: a.binarySHA256,
@@ -173,6 +226,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	}
 
 	pushHost := func() bool {
+		if !a.permissions.Monitoring {
+			return true
+		}
 		info := a.host.Collect(sessCtx)
 		if b, err := json.Marshal(info); err == nil {
 			if err := send(Envelope{Type: TypeHost, Payload: b}); err != nil {
@@ -183,6 +239,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		return true
 	}
 	pushSnapshot := func() bool {
+		if !a.permissions.Monitoring {
+			return true
+		}
 		snap := a.getSnapshot(sessCtx, true)
 		if b, err := json.Marshal(snap); err == nil {
 			if err := send(Envelope{Type: TypeSnapshot, Payload: b}); err != nil {
@@ -336,6 +395,10 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		case TypeReq:
 			go a.handleRequest(sessCtx, env, send)
 		case TypeStreamOpen:
+			if !a.allows(env) {
+				_ = send(Envelope{Type: TypeStreamClose, ID: env.ID, Error: "Agent 本地策略拒绝此操作", Status: 403})
+				continue
+			}
 			sctx, scancel := context.WithCancel(sessCtx)
 			inCh := make(chan Envelope, 128)
 			streamMu.Lock()
@@ -349,10 +412,6 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 					streamMu.Unlock()
 				}()
 				if e.Method == methodSubscription {
-					if !secure {
-						_ = send(Envelope{Type: TypeStreamClose, ID: e.ID})
-						return
-					}
 					serveSubscription(sctx, e, inCh, send, subhub.DialPublic)
 					return
 				}
@@ -397,7 +456,18 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 		})
 	}
 
+	if !a.allows(env) {
+		reply(nil, 403, "Agent 本地策略拒绝此操作")
+		return
+	}
 	switch env.Method {
+	case MethodRotate:
+		digest, err := a.prepareRotation()
+		if err != nil {
+			reply(nil, 500, err.Error())
+			return
+		}
+		reply(digest, 200, "")
 	case MethodXray:
 		var req XrayRequest
 		if json.Unmarshal(env.Payload, &req) != nil || !req.Valid() {
@@ -429,10 +499,10 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 			return
 		}
 		snap := a.getSnapshot(ctx, false)
-		res, status, err := collector.ReadWhitelistedConfigFile(params.Path, snap.AllowedFiles)
+		res, status, err := collector.ReadWhitelistedConfigFile(a.cfg, params.Path, snap.AllowedFiles)
 		if status == 403 {
 			snap = a.getSnapshot(ctx, true)
-			res, status, err = collector.ReadWhitelistedConfigFile(params.Path, snap.AllowedFiles)
+			res, status, err = collector.ReadWhitelistedConfigFile(a.cfg, params.Path, snap.AllowedFiles)
 		}
 		if err != nil {
 			reply(nil, status, err.Error())
@@ -466,7 +536,7 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 			os.Exit(0)
 		}()
 	case MethodHostLensConfigGet:
-		content, err := config.ReadRawOrMarshal(a.cfg.FilePath, a.cfg)
+		content, err := a.cfg.EditorText()
 		if err != nil {
 			reply(nil, 500, "读取配置文件失败: "+err.Error())
 			return
@@ -485,7 +555,7 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 			reply(nil, 400, err.Error())
 			return
 		}
-		if err := config.WriteRawFileAtomic(a.cfg.FilePath, params.Content); err != nil {
+		if err := a.cfg.SaveEditor(params.Content, "agent"); err != nil {
 			reply(nil, 500, "写入配置文件失败: "+err.Error())
 			return
 		}
@@ -544,19 +614,11 @@ func buildAgentWSURL(raw string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("agent.hub_url is required")
 	}
-	u, err := url.Parse(raw)
+	u, err := config.SecureURL(raw, true)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	case "ws", "wss":
-	default:
-		return "", fmt.Errorf("unsupported hub_url scheme: %s", u.Scheme)
-	}
+	u.Scheme = "wss"
 	if u.Path == "" || u.Path == "/" {
 		u.Path = "/api/agent/connect"
 	} else if !strings.HasSuffix(u.Path, "/api/agent/connect") {

@@ -1,5 +1,5 @@
 # 将此片段追加到 /etc/caddy/Caddyfile（按需替换域名与反代地址）
-# 如果 Caddy 运行在 Docker 容器中，请在宿主机放行容器网段访问 3083 端口，并将下方 127.0.0.1:3083 替换为宿主机网桥 IP。
+# 如果 Caddy 运行在 Docker 容器中，请在宿主机仅放行 Caddy 固定地址访问 3083 端口，并将下方 127.0.0.1:3083 替换为宿主机网桥 IP。
 #
 # 说明：/api/agent/* 走独立 handle 块，保留 Authorization Header 供 HostLens 校验每个节点专属的 Bearer Token；
 # Web UI 与管理 API 由 HostLens 内置登录与 TOTP 2FA 保护（也可按需额外叠加 basic_auth）。
@@ -10,7 +10,10 @@ hostlens.example.com {
     handle /api/agent/* {
         reverse_proxy 127.0.0.1:3083 {
             flush_interval -1
+            header_up -Cookie
             header_up X-Real-IP {remote_host}
+            header_up -CF-Connecting-IP
+            header_up X-Forwarded-For {remote_host}
             header_up X-Forwarded-Proto {scheme}
             header_up X-Forwarded-Host {host}
         }
@@ -26,6 +29,10 @@ hostlens.example.com {
             header_up -Authorization
             header_up -Cookie
             header_up X-Real-IP {remote_host}
+            header_up -CF-Connecting-IP
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
         }
     }
 
@@ -39,6 +46,8 @@ hostlens.example.com {
             flush_interval -1
             header_up -Authorization
             header_up X-Real-IP {remote_host}
+            header_up -CF-Connecting-IP
+            header_up X-Forwarded-For {remote_host}
             header_up X-Forwarded-Proto {scheme}
             header_up X-Forwarded-Host {host}
         }

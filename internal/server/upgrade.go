@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"sync"
 	"time"
 
 	"hostlens/internal/node"
+	"hostlens/internal/release"
 	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
 )
@@ -128,7 +129,7 @@ func (m *upgradeManager) onNodeHello(nodeID string, hp tunnel.HelloPayload) {
 
 	now := time.Now().Format(time.RFC3339)
 	versionOK := st.TargetVersion == "" || hp.Version == st.TargetVersion
-	hashOK := st.TargetSHA256 == "" || hp.BinarySHA256 == "" || hp.BinarySHA256 == st.TargetSHA256
+	hashOK := st.TargetSHA256 == "" || hp.BinarySHA256 == st.TargetSHA256
 
 	if versionOK && hashOK {
 		st.State = "success"
@@ -150,37 +151,37 @@ func (m *upgradeManager) onNodeHello(nodeID string, hp tunnel.HelloPayload) {
 	}
 }
 
-// resolveAgentBinary returns the binary path and its SHA256 digest for the given os/arch.
-// For the Hub's own os/arch, the Hub's running executable is preferred so it always matches
-// the live Hub version and build.
+func (s *Server) signedRelease() (release.Proof, release.Manifest, error) {
+	proof, err := release.Read(s.cfg.BinariesDir)
+	if err != nil {
+		return proof, release.Manifest{}, err
+	}
+	m, err := proof.Verify(s.cfg.ReleaseKeys, version.Version, version.Version)
+	return proof, m, err
+}
+
 func (s *Server) resolveAgentBinary(goos, goarch string) (string, string, error) {
 	if err := node.ValidateOSArch(goos, goarch); err != nil {
 		return "", "", err
 	}
-
-	var binPath string
-	if goos == runtime.GOOS && goarch == runtime.GOARCH {
-		if exe, err := tunnel.SelfBinaryPath(); err == nil && exe != "" {
-			if st, err := os.Stat(exe); err == nil && !st.IsDir() {
-				binPath = exe
-			}
-		}
-	}
-	if binPath == "" && s.cfg.BinariesDir != "" {
-		candidate := filepath.Join(s.cfg.BinariesDir, fmt.Sprintf("hostlens-%s-%s", goos, goarch))
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			binPath = candidate
-		}
-	}
-	if binPath == "" {
-		return "", "", fmt.Errorf("binary for %s/%s not available on hub (version %s); run `make build-release` on hub", goos, goarch, version.Version)
-	}
-
-	sum, err := s.upgrades.fileSHA256(binPath)
+	_, m, err := s.signedRelease()
 	if err != nil {
-		return "", "", fmt.Errorf("hash binary %s: %w", binPath, err)
+		return "", "", err
 	}
-	return binPath, sum, nil
+	name := "hostlens-" + goos + "-" + goarch
+	path := filepath.Join(s.cfg.BinariesDir, name)
+	asset, ok := m.Assets[name]
+	if !ok {
+		return "", "", fmt.Errorf("platform unavailable")
+	}
+	digest, err := s.upgrades.fileSHA256(path)
+	if err != nil {
+		return "", "", err
+	}
+	if digest != asset.SHA256 {
+		return "", "", fmt.Errorf("签名清单与程序不匹配")
+	}
+	return path, digest, nil
 }
 
 func (s *Server) enrichNodeView(v *node.NodeView) {
@@ -199,10 +200,12 @@ func (s *Server) enrichNodeView(v *node.NodeView) {
 	versionDiff := v.AgentVersion != "" && v.AgentVersion != version.Version
 	hashDiff := targetSHA != "" && v.BinarySHA256 != "" && v.BinarySHA256 != targetSHA
 
-	if versionDiff || hashDiff {
+	if version.CompareSemVer(version.Version, v.AgentVersion) < 0 {
+		v.UpdateUnavailableReason = "不允许降级"
+	} else if versionDiff || hashDiff {
 		if binErr != nil {
 			v.UpdateAvailable = false
-			v.UpdateUnavailableReason = fmt.Sprintf("Hub 缺少 %s/%s 二进制，请先在 Hub 执行 make build-release", goos, goarch)
+			v.UpdateUnavailableReason = fmt.Sprintf("缺少可信的 %s/%s 签名发布包", goos, goarch)
 		} else {
 			v.UpdateAvailable = true
 			if versionDiff {
@@ -245,6 +248,9 @@ func (s *Server) startNodeUpgrade(nodeID string) (*node.UpgradeStatus, int, erro
 	if goarch == "" {
 		goarch = "amd64"
 	}
+	if version.CompareSemVer(version.Version, view.AgentVersion) < 0 {
+		return nil, 409, fmt.Errorf("不允许降级")
+	}
 	_, targetSHA, err := s.resolveAgentBinary(goos, goarch)
 	if err != nil {
 		return nil, http.StatusNotFound, err
@@ -277,10 +283,13 @@ func (s *Server) runNodeUpgrade(nodeID, startedAt, targetVersion, targetSHA stri
 	defer cancel()
 
 	var res tunnel.AgentUpgradeResult
-	err := s.hub.Request(ctx, nodeID, tunnel.MethodAgentUpgrade, tunnel.AgentUpgradeParams{
-		TargetVersion:  targetVersion,
-		ExpectedSHA256: targetSHA,
-	}, &res)
+	proof, _, err := s.signedRelease()
+	if err == nil {
+		err = s.hub.Request(ctx, nodeID, tunnel.MethodAgentUpgrade, tunnel.AgentUpgradeParams{
+			TargetVersion:  targetVersion,
+			ExpectedSHA256: targetSHA, Proof: proof,
+		}, &res)
+	}
 
 	now := time.Now().Format(time.RFC3339)
 	if err != nil {
@@ -291,6 +300,7 @@ func (s *Server) runNodeUpgrade(nodeID, startedAt, targetVersion, targetSHA stri
 			cur.UpdatedAt = now
 		}
 		s.upgrades.mu.Unlock()
+		s.nodeEvent("agent_upgrade_failed", nodeID, "")
 		log.Printf("[upgrade] node %s upgrade RPC failed: %v", nodeID, err)
 		return
 	}
@@ -331,12 +341,19 @@ func (s *Server) handleUpgradeNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpgradeAllNodes(w http.ResponseWriter, r *http.Request) {
+	requested := map[string]bool{}
+	for _, id := range r.URL.Query()["id"] {
+		requested[id] = true
+	}
 	views := s.nodes.ListViews()
 	started := make([]string, 0)
 	skipped := make([]map[string]string, 0)
 
 	for i := range views {
 		v := &views[i]
+		if !requested[v.ID] {
+			continue
+		}
 		s.enrichNodeView(v)
 		if v.IsLocal || !v.Online || !v.UpdateAvailable {
 			continue

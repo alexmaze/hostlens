@@ -25,7 +25,7 @@ func main() {
 	modeOverride := flag.String("mode", "", "run mode: hub | agent")
 	listenOverride := flag.String("listen", "", "override listen address (hub mode)")
 	hubURLOverride := flag.String("hub", "", "override hub URL (agent mode)")
-	tokenOverride := flag.String("token", "", "override agent token (agent mode)")
+	caFile := flag.String("ca-file", "", "private CA certificate for agent")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -38,6 +38,12 @@ func main() {
 		os.Exit(runAuthCLI(*cfgPath, args[1:]))
 	}
 
+	if flag.Arg(0) == "verify-release" {
+		if err := verifyRelease(flag.Args()[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("load config: %v", err)
@@ -51,10 +57,62 @@ func main() {
 	if *hubURLOverride != "" {
 		cfg.Agent.HubURL = *hubURLOverride
 	}
-	if *tokenOverride != "" {
-		cfg.Agent.Token = *tokenOverride
+	if *caFile != "" {
+		cfg.Agent.CAFile = *caFile
 	}
-
+	if flag.Arg(0) == "migrate-agent" {
+		if err := migrateAgent(cfg); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if flag.Arg(0) == "enroll" {
+		code, err := readEnrollment()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := enroll(cfg, code); err != nil {
+			log.Fatal(err)
+		}
+		if err := enableService(cfg); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("注册成功")
+		return
+	}
+	if flag.NArg() > 0 && flag.Arg(0) != "check-config" {
+		log.Fatal("unknown command")
+	}
+	if cfg.Mode == "agent" {
+		if _, err := cfg.Agent.TLSConfig(); err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		if cfg.PublicURL == "" {
+			log.Fatal("请配置 HTTPS public_url")
+		}
+		roots := cfg.FileManager.AllowedRoots
+		if len(roots) == 0 {
+			roots = cfg.ScanDirs
+		}
+		if err := cfg.CheckRoots(roots); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if flag.Arg(0) == "check-config" {
+		if cfg.Mode == "agent" {
+			if _, err := cfg.LoadPolicy(); err != nil {
+				log.Fatal(err)
+			}
+			if _, err := cfg.AgentToken(); err != nil {
+				log.Fatal(err)
+			}
+		} else if cfg.Mode != "hub" {
+			log.Fatal("unknown mode")
+		}
+		fmt.Println("configuration OK")
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

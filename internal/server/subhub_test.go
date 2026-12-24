@@ -70,7 +70,7 @@ func TestXrayAgentStatus(t *testing.T) {
 	t.Setenv("PATH", dir)
 	srv, h := newAuthTestServer(t)
 	srv.disableAuthForTest = true
-	ts := httptest.NewServer(h)
+	ts := httptest.NewTLSServer(h)
 	defer ts.Close()
 	rec, token, err := srv.nodes.Create(node.CreateNodeReq{ID: "test-xray", Name: "test"})
 	if err != nil {
@@ -81,6 +81,7 @@ func TestXrayAgentStatus(t *testing.T) {
 	cfg.PublicIPURL = ts.URL + "/api/health"
 	cfg.ScanDirs = []string{dir}
 	cfg.DockerSocket = filepath.Join(dir, "no-docker")
+	configureTestAgent(t, ts, srv.nodes, cfg, token, nil)
 	agent := tunnel.NewAgent(cfg)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

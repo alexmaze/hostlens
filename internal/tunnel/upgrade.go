@@ -3,12 +3,12 @@ package tunnel
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
+
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"hostlens/internal/config"
+	"hostlens/internal/release"
 	"hostlens/internal/version"
 )
 
@@ -66,20 +67,11 @@ func buildAgentBinaryURL(rawHubURL, goos, goarch string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("agent.hub_url is required")
 	}
-	u, err := url.Parse(raw)
+	u, err := config.SecureURL(raw, true)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "ws":
-		u.Scheme = "http"
-	case "wss":
-		u.Scheme = "https"
-	case "http", "https":
-	default:
-		return "", fmt.Errorf("unsupported hub_url scheme: %s", u.Scheme)
-	}
-
+	u.Scheme = "https"
 	basePath := strings.TrimRight(u.Path, "/")
 	basePath = strings.TrimSuffix(basePath, "/api/agent/connect")
 	u.Path = fmt.Sprintf("%s/api/agent/binary/%s/%s", basePath, goos, goarch)
@@ -89,6 +81,14 @@ func buildAgentBinaryURL(rawHubURL, goos, goarch string) (string, error) {
 }
 
 func performSelfUpgrade(ctx context.Context, cfg *config.Config, params AgentUpgradeParams) (*AgentUpgradeResult, error) {
+	manifest, err := params.Proof.Verify(cfg.ReleaseKeys, params.TargetVersion, version.Version)
+	if err != nil {
+		return nil, err
+	}
+	asset, ok := manifest.Assets["hostlens-"+runtime.GOOS+"-"+runtime.GOARCH]
+	if !ok || asset.SHA256 != params.ExpectedSHA256 {
+		return nil, fmt.Errorf("升级平台或摘要不匹配")
+	}
 	exePath, err := SelfBinaryPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve executable path: %w", err)
@@ -98,17 +98,16 @@ func performSelfUpgrade(ctx context.Context, cfg *config.Config, params AgentUpg
 		return nil, fmt.Errorf("build download url: %w", err)
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	if cfg.Agent.InsecureSkipVerify {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	client, err := cfg.Agent.Client()
+	if err != nil {
+		return nil, err
 	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   10 * time.Minute,
+	client.Timeout = 10 * time.Minute
+	token, err := cfg.AgentToken()
+	if err != nil {
+		return nil, err
 	}
-
-	actualSHA, detectedVer, err := downloadAndReplaceBinary(ctx, client, downloadURL, cfg.Agent.Token, exePath, params.ExpectedSHA256)
+	actualSHA, detectedVer, err := downloadAndReplaceBinary(ctx, client, downloadURL, token, exePath, asset.SHA256, asset.Size, manifest.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +128,11 @@ func performSelfUpgrade(ctx context.Context, cfg *config.Config, params AgentUpg
 func downloadAndReplaceBinary(
 	ctx context.Context,
 	client *http.Client,
-	downloadURL, token, exePath, expectedSHA256 string,
+	downloadURL, token, exePath, expectedSHA256 string, expectedSize int64, expectedVersion string,
 ) (string, string, error) {
+	if len(expectedSHA256) != 64 || expectedSize <= 0 || expectedSize > release.MaxSize {
+		return "", "", fmt.Errorf("invalid signed asset")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("create download request: %w", err)
@@ -168,7 +170,7 @@ func downloadAndReplaceBinary(
 	}()
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), resp.Body)
+	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(resp.Body, expectedSize+1))
 	closeErr := tmpFile.Close()
 	if err != nil {
 		return "", "", fmt.Errorf("write downloaded binary: %w", err)
@@ -185,6 +187,9 @@ func downloadAndReplaceBinary(
 		return "", "", fmt.Errorf("sha256 mismatch: expected %s, got %s", exp, actualSHA)
 	}
 
+	if written != expectedSize {
+		return "", "", fmt.Errorf("binary size mismatch")
+	}
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return "", "", fmt.Errorf("chmod temp binary: %w", err)
 	}
@@ -201,6 +206,9 @@ func downloadAndReplaceBinary(
 		return "", "", fmt.Errorf("binary smoke test unexpected output: %q", outStr)
 	}
 	detectedVer := parseVersionOutput(outStr)
+	if detectedVer != expectedVersion {
+		return "", "", fmt.Errorf("版本与签名清单不一致")
+	}
 
 	// Best-effort backup of existing binary to <exePath>.bak
 	if _, statErr := os.Stat(exePath); statErr == nil {

@@ -1106,3 +1106,27 @@ func truncateUA(ua string) string {
 	}
 	return ua
 }
+
+// StepUp accepts only an unused TOTP from the currently authenticated user.
+func (s *Store) StepUp(id, code string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.nowFunc()
+	rec := s.sessions[id]
+	if rec == nil || s.isSessionExpired(rec, now) || s.admin == nil || s.admin.TOTPSecret == "" {
+		return false
+	}
+	step, ok := VerifyTOTPCode(s.admin.TOTPSecret, code, now, s.admin.LastTOTPStep)
+	if !ok {
+		return false
+	}
+	s.admin.LastTOTPStep = step
+	return s.saveAdminLocked() == nil
+}
+
+func (s *Store) SessionActive(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec := s.sessions[id]
+	return rec != nil && !s.isSessionExpired(rec, s.nowFunc())
+}

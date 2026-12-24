@@ -216,6 +216,7 @@ export function FilesPage({
   }, [nodeId, nodes])
 
   const activeNodeId = effectiveNode?.id || ''
+  const readOnly = !effectiveNode?.is_local && !!effectiveNode?.capabilities?.includes('verified_tls_v1') && !effectiveNode.capabilities.includes('file_write')
 
   const [currentPath, setCurrentPath] = useState<string>('')
   const [editingPath, setEditingPath] = useState(false)
@@ -581,7 +582,7 @@ export function FilesPage({
   // Upload runner (uploads sequentially with 2 concurrent workers for stability)
   const startUploads = useCallback(
     async (items: { file: File; relPath: string }[]) => {
-      if (!activeNodeId || !currentPath || items.length === 0) return
+      if (readOnly || !activeNodeId || !currentPath || items.length === 0) return
       const newTasks: UploadTask[] = items.map((it, idx) => ({
         id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         relPath: it.relPath,
@@ -638,7 +639,7 @@ export function FilesPage({
         loadDirectory(currentPath)
       }
     },
-    [activeNodeId, currentPath, loadDirectory]
+    [activeNodeId, currentPath, loadDirectory, readOnly]
   )
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -847,17 +848,18 @@ export function FilesPage({
             节点「{effectiveNode.name}」当前 Agent 版本 (v{effectiveNode.agent_version || '未知'}) 暂不支持文件管理
           </div>
           <div className="text-xs text-zinc-500">
-            请前往「服务器总览」将该节点的 Agent 一键升级至最新版。
+            请在节点本地策略中授权文件读取和业务目录，并确认 Agent 已完成迁移。
           </div>
           <button
             onClick={onJumpToNodes}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
           >
-            前往升级 Agent
+            查看节点
           </button>
         </div>
       ) : (
         <>
+          {readOnly && <p className="text-xs text-amber-600">此节点的文件策略仅允许读取和下载。</p>}
           {/* Path Bar + Bookmarks + Action Toolbar */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-3 space-y-2.5">
             {/* Row 1: Tree Toggle (mobile) + Up + Breadcrumb / Editable Path + Refresh */}
@@ -994,21 +996,21 @@ export function FilesPage({
                     在此处打开终端
                   </button>
                 )}
-                <button
+                <button disabled={readOnly}
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   上传文件
                 </button>
-                <button
+                <button disabled={readOnly}
                   onClick={() => folderInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
                   <FolderUp className="w-3.5 h-3.5" />
                   上传文件夹
                 </button>
-                <button
+                <button disabled={readOnly}
                   onClick={() => {
                     setModalError('')
                     setModal({ kind: 'mkdir', name: '' })
@@ -1018,7 +1020,7 @@ export function FilesPage({
                   <FolderPlus className="w-3.5 h-3.5" />
                   新建文件夹
                 </button>
-                <button
+                <button disabled={readOnly}
                   onClick={() => {
                     setModalError('')
                     setModal({ kind: 'touch', name: '' })
@@ -1073,7 +1075,7 @@ export function FilesPage({
                     <Archive className="w-3.5 h-3.5" />
                     .tar.gz
                   </button>
-                  <button
+                  <button disabled={readOnly}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'move', entries: selectedEntries, destDir: currentPath })
@@ -1083,7 +1085,7 @@ export function FilesPage({
                     <FolderInput className="w-3.5 h-3.5" />
                     移动
                   </button>
-                  <button
+                  <button disabled={readOnly}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'copy', entries: selectedEntries, destDir: currentPath })
@@ -1093,7 +1095,7 @@ export function FilesPage({
                     <Copy className="w-3.5 h-3.5" />
                     复制
                   </button>
-                  <button
+                  <button disabled={readOnly}
                     onClick={() => {
                       setModalError('')
                       setModal({
@@ -1108,7 +1110,7 @@ export function FilesPage({
                     <Shield className="w-3.5 h-3.5" />
                     权限
                   </button>
-                  <button
+                  <button disabled={readOnly}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'delete', entries: selectedEntries })
@@ -1173,6 +1175,7 @@ export function FilesPage({
             {/* Right Main Workspace: Multi-Tab Monaco Editor OR Directory File Table */}
             {rightMode === 'editor' && openTabs.length > 0 ? (
               <FileEditorPane
+                policyReadOnly={readOnly}
                 nodeId={activeNodeId}
                 tabs={openTabs}
                 activePath={activeTabPath}
@@ -1416,7 +1419,7 @@ export function FilesPage({
                             {entry.is_dir ? '—' : formatBytes(entry.size)}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
-                            <button
+                            <button disabled={readOnly}
                               onClick={() => {
                                 setModalError('')
                                 setModal({
@@ -1460,7 +1463,7 @@ export function FilesPage({
                                 </button>
                               )}
                               {!entry.is_dir && isExtractable(entry.name) && (
-                                <button
+                                <button disabled={readOnly}
                                   onClick={() => {
                                     setModalError('')
                                     setModal({
@@ -1475,7 +1478,7 @@ export function FilesPage({
                                   <FileArchive className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              <button
+                              <button disabled={readOnly}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1489,7 +1492,7 @@ export function FilesPage({
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
-                              <button
+                              <button disabled={readOnly}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1503,7 +1506,7 @@ export function FilesPage({
                               >
                                 <FolderInput className="w-3.5 h-3.5" />
                               </button>
-                              <button
+                              <button disabled={readOnly}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1517,7 +1520,7 @@ export function FilesPage({
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
-                              <button
+                              <button disabled={readOnly}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({ kind: 'delete', entries: [entry] })
@@ -1724,7 +1727,7 @@ export function FilesPage({
               )}
 
               {!mobileActionEntry.is_dir && isExtractable(mobileActionEntry.name) && (
-                <button
+                <button disabled={readOnly}
                   type="button"
                   onClick={() => {
                     const entry = mobileActionEntry
@@ -1739,7 +1742,7 @@ export function FilesPage({
                 </button>
               )}
 
-              <button
+              <button disabled={readOnly}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1753,7 +1756,7 @@ export function FilesPage({
                 <span>重命名</span>
               </button>
 
-              <button
+              <button disabled={readOnly}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1767,7 +1770,7 @@ export function FilesPage({
                 <span>移动</span>
               </button>
 
-              <button
+              <button disabled={readOnly}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1781,7 +1784,7 @@ export function FilesPage({
                 <span>复制</span>
               </button>
 
-              <button
+              <button disabled={readOnly}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1800,7 +1803,7 @@ export function FilesPage({
                 <span>修改权限</span>
               </button>
 
-              <button
+              <button disabled={readOnly}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry

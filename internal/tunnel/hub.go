@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ type Hub struct {
 	store           *node.Store
 	mu              sync.RWMutex
 	sessions        map[string]*AgentSession
+	lastIP          map[string]string
 	closed          bool
 	sessionWG       sync.WaitGroup
 	seq             atomic.Uint64
@@ -51,7 +53,7 @@ type Hub struct {
 func NewHub(store *node.Store) *Hub {
 	return &Hub{
 		store:    store,
-		sessions: make(map[string]*AgentSession),
+		sessions: make(map[string]*AgentSession), lastIP: make(map[string]string),
 	}
 }
 
@@ -95,8 +97,10 @@ func (h *Hub) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, h.seq.Add(1))
 }
 
-func (h *Hub) ServeAgent(nodeID string, conn *websocket.Conn, remoteIP string) {
+func (h *Hub) ServeAuthenticated(rec node.NodeRecord, conn *websocket.Conn, remoteIP string, audit func(string)) {
+	nodeID := rec.ID
 	sess := newAgentSession(nodeID, conn, remoteIP, h)
+	sess.requireSecure = rec.RotatedAt != ""
 
 	h.mu.Lock()
 	if h.closed {
@@ -106,13 +110,23 @@ func (h *Hub) ServeAgent(nodeID string, conn *websocket.Conn, remoteIP string) {
 	}
 	h.sessionWG.Add(1)
 	defer h.sessionWG.Done()
-	if old, ok := h.sessions[nodeID]; ok {
-		old.Close()
+	current, exists := h.store.Get(nodeID)
+	if !exists || current.IsLocal || rec.TokenHash == "" || rec.TokenHash != current.TokenHash || h.sessions[nodeID] != nil {
+		h.mu.Unlock()
+		sess.Close()
+		audit("agent_conflict")
+		return
 	}
+	previous := h.lastIP[nodeID]
+	h.lastIP[nodeID] = remoteIP
 	h.sessions[nodeID] = sess
+	// Reserve this identity, but wait for an accepted hello before exposing it.
 	h.mu.Unlock()
-
-	h.store.SetOnline(nodeID, true, nil)
+	if previous != "" && previous != remoteIP {
+		audit("agent_ip_changed")
+	}
+	audit("agent_connected")
+	defer audit("agent_disconnected")
 	if remoteIP != "" {
 		log.Printf("[tunnel] node %s connected (remote_ip=%s)", nodeID, remoteIP)
 	} else {
@@ -147,11 +161,11 @@ func (h *Hub) Disconnect(nodeID string) {
 	sess, ok := h.sessions[nodeID]
 	if ok {
 		delete(h.sessions, nodeID)
+		h.store.SetOnline(nodeID, false, nil)
 	}
 	h.mu.Unlock()
 	if ok {
 		sess.Close()
-		h.store.SetOnline(nodeID, false, nil)
 	}
 }
 
@@ -159,7 +173,7 @@ func (h *Hub) getSession(nodeID string) (*AgentSession, error) {
 	h.mu.RLock()
 	sess, ok := h.sessions[nodeID]
 	h.mu.RUnlock()
-	if !ok {
+	if !ok || !sess.ready.Load() {
 		return nil, ErrNodeOffline
 	}
 	return sess, nil
@@ -285,6 +299,8 @@ func (h *Hub) StreamContainerLogs(ctx context.Context, nodeID, containerID, tail
 }
 
 type AgentSession struct {
+	requireSecure        bool
+	ready                atomic.Bool
 	nodeID               string
 	conn                 *websocket.Conn
 	remoteIP             string
@@ -367,6 +383,10 @@ func (s *AgentSession) run() {
 	s.conn.SetReadLimit(maxMsgSize)
 	_ = s.conn.SetReadDeadline(time.Now().Add(pongWait))
 	s.conn.SetPongHandler(func(string) error {
+		if !s.ready.Load() {
+			// Pongs must not extend the deadline for the first hello.
+			return nil
+		}
 		_ = s.conn.SetReadDeadline(time.Now().Add(pongWait))
 		s.hub.store.TouchLastSeen(s.nodeID)
 		return nil
@@ -389,6 +409,7 @@ func (s *AgentSession) run() {
 		}
 	}()
 
+	helloReceived := false
 	for {
 		var env Envelope
 		if err := s.conn.ReadJSON(&env); err != nil {
@@ -396,42 +417,60 @@ func (s *AgentSession) run() {
 		}
 		_ = s.conn.SetReadDeadline(time.Now().Add(pongWait))
 
+		if !helloReceived && env.Type != TypeHello {
+			return
+		}
 		switch env.Type {
 		case TypeHello:
+			if helloReceived {
+				return
+			}
 			var hp HelloPayload
-			if json.Unmarshal(env.Payload, &hp) == nil {
-				for _, cap := range hp.Capabilities {
-					switch cap {
-					case CapAdaptiveReport:
-						s.supportsAdaptive.Store(true)
-					case CapSubscription:
-						s.supportsSubscription.Store(true)
-					case CapTerminal:
-						s.supportsTerminal.Store(true)
-					}
+			if json.Unmarshal(env.Payload, &hp) != nil {
+				return
+			}
+			if s.requireSecure && (!slices.Contains(hp.Capabilities, CapSecure) || !slices.Contains(hp.Capabilities, CapSigned)) {
+				return
+			}
+			helloReceived = true
+			for _, cap := range hp.Capabilities {
+				switch cap {
+				case CapAdaptiveReport:
+					s.supportsAdaptive.Store(true)
+				case CapSubscription:
+					s.supportsSubscription.Store(true)
+				case CapTerminal:
+					s.supportsTerminal.Store(true)
 				}
-				s.hub.store.SetOnline(s.nodeID, true, &node.HelloMeta{
-					AgentVersion: hp.Version,
-					BinarySHA256: hp.BinarySHA256,
-					Capabilities: hp.Capabilities,
-					OS:           hp.OS,
-					Arch:         hp.Arch,
-					Hostname:     hp.Hostname,
-				})
-				if s.supportsAdaptive.Load() {
-					active := s.hub.IsReportingActive()
-					if raw, err := json.Marshal(ReportModePayload{Active: active, Wake: false}); err == nil {
-						go func() {
-							_ = s.writeEnvelope(Envelope{Type: TypeReportMode, Payload: raw})
-						}()
-					}
-				}
-				s.hub.mu.RLock()
-				cb := s.hub.onHello
+			}
+			s.hub.mu.RLock()
+			if s.hub.sessions[s.nodeID] != s {
 				s.hub.mu.RUnlock()
-				if cb != nil {
-					cb(s.nodeID, hp)
+				return
+			}
+			s.ready.Store(true)
+			s.hub.store.SetOnline(s.nodeID, true, &node.HelloMeta{
+				AgentVersion: hp.Version,
+				BinarySHA256: hp.BinarySHA256,
+				Capabilities: hp.Capabilities,
+				OS:           hp.OS,
+				Arch:         hp.Arch,
+				Hostname:     hp.Hostname,
+			})
+			s.hub.mu.RUnlock()
+			if s.supportsAdaptive.Load() {
+				active := s.hub.IsReportingActive()
+				if raw, err := json.Marshal(ReportModePayload{Active: active, Wake: false}); err == nil {
+					go func() {
+						_ = s.writeEnvelope(Envelope{Type: TypeReportMode, Payload: raw})
+					}()
 				}
+			}
+			s.hub.mu.RLock()
+			cb := s.hub.onHello
+			s.hub.mu.RUnlock()
+			if cb != nil {
+				cb(s.nodeID, hp)
 			}
 		case TypeHost:
 			var info collector.HostInfo

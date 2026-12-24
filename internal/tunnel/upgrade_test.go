@@ -22,7 +22,7 @@ func TestBuildAgentBinaryURL(t *testing.T) {
 		{"https://lens.example.com", "linux", "amd64", "https://lens.example.com/api/agent/binary/linux/amd64"},
 		{"https://lens.example.com/", "linux", "arm64", "https://lens.example.com/api/agent/binary/linux/arm64"},
 		{"wss://lens.example.com/api/agent/connect", "linux", "amd64", "https://lens.example.com/api/agent/binary/linux/amd64"},
-		{"ws://127.0.0.1:3083/sub/api/agent/connect", "linux", "amd64", "http://127.0.0.1:3083/sub/api/agent/binary/linux/amd64"},
+		{"wss://127.0.0.1:3083/sub/api/agent/connect", "linux", "amd64", "https://127.0.0.1:3083/sub/api/agent/binary/linux/amd64"},
 	}
 	for _, tc := range cases {
 		got, err := buildAgentBinaryURL(tc.hubURL, tc.goos, tc.goarch)
@@ -61,7 +61,7 @@ func TestDownloadAndReplaceBinary_Success(t *testing.T) {
 		srv.URL,
 		"hl_test_token",
 		exePath,
-		expectedSHA,
+		expectedSHA, int64(len(newContent)), "0.3.0",
 	)
 	if err != nil {
 		t.Fatalf("downloadAndReplaceBinary failed: %v", err)
@@ -114,7 +114,7 @@ func TestDownloadAndReplaceBinary_SHA256Mismatch(t *testing.T) {
 		srv.URL,
 		"hl_test",
 		exePath,
-		strings.Repeat("0", 64),
+		strings.Repeat("0", 64), 1024, "0.3.0",
 	)
 	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
 		t.Fatalf("expected sha256 mismatch error, got: %v", err)
@@ -150,7 +150,7 @@ func TestDownloadAndReplaceBinary_SmokeTestFailure(t *testing.T) {
 		srv.URL,
 		"hl_test",
 		exePath,
-		expectedSHA,
+		expectedSHA, int64(len(badContent)), "0.3.0",
 	)
 	if err == nil || !strings.Contains(err.Error(), "smoke test") {
 		t.Fatalf("expected smoke test failure, got: %v", err)

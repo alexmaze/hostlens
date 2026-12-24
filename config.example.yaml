@@ -1,5 +1,8 @@
 # HostLens 配置文件示例（复制为 config.yaml 并按需修改）
-listen: "0.0.0.0:3083"
+listen: "127.0.0.1:3083"
+# 必填。使用容器反代时另行指定实际监听地址和代理固定 IP。
+public_url: "https://hostlens.example.com"
+trusted_proxies: ["127.0.0.1", "::1"]
 docker_socket: "/var/run/docker.sock"
 caddyfile: "/etc/caddy/Caddyfile"
 scan_dirs:

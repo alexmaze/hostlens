@@ -107,6 +107,9 @@ func (s *Server) handleSubhub(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("操作不支持或尚未确认")
 			break
 		}
+		if in.Action != "status" && !s.requireGrant(w, r, "xray", id) {
+			return
+		}
 		result, err = s.manageXray(r.Context(), id, in)
 		if in.Action != "status" {
 			if sess, ok := sessionFromContext(r.Context()); ok {

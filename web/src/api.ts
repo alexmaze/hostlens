@@ -1,3 +1,4 @@
+import { ensureGrant } from './StepUp'
 import type {
   AuthAuditEvent,
   AuthSessionView,
@@ -41,8 +42,13 @@ export class APIError extends Error {
   }
 }
 
-export async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJSON<T>(url: string, init?: RequestInit, retry = true): Promise<T> {
   const res = await fetch(url, init)
+  if (res.status === 428 && retry) {
+    const { action, target } = await res.json()
+    await ensureGrant(action, target)
+    return fetchJSON<T>(url, init, false)
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`
     let code: string | undefined
@@ -175,16 +181,18 @@ export const api = {
     fetchJSON<{ deleted: string }>(`/api/nodes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  rotateNodeToken: (id: string) =>
-    fetchJSON<RotateTokenRes>(`/api/nodes/${encodeURIComponent(id)}/rotate-token`, {
+  reissueEnrollment: (id: string) =>
+    fetchJSON<CreateNodeRes>(`/api/nodes/${encodeURIComponent(id)}/enrollment`, {method: 'POST'}),
+  rotateNodeToken: (id: string, revoke = false) =>
+    fetchJSON<RotateTokenRes>(`/api/nodes/${encodeURIComponent(id)}/rotate-token${revoke ? "?revoke=true" : ""}`, {
       method: 'POST',
     }),
   upgradeNode: (id: string) =>
     fetchJSON<UpgradeNodeRes>(`/api/nodes/${encodeURIComponent(id)}/upgrade`, {
       method: 'POST',
     }),
-  upgradeAllNodes: () =>
-    fetchJSON<UpgradeAllNodesRes>('/api/nodes/upgrade-all', {
+  upgradeAllNodes: (ids: string[]) =>
+    fetchJSON<UpgradeAllNodesRes>('/api/nodes/upgrade-all?' + new URLSearchParams(ids.map(id => ['id', id])), {
       method: 'POST',
     }),
 
@@ -314,6 +322,7 @@ export const api = {
     onProgress?: (loaded: number, total: number) => void
   ): { promise: Promise<FileEntry>; abort: () => void } => {
     const xhr = new XMLHttpRequest()
+    let cancelled = false
     const url = `/api/nodes/${encodeURIComponent(nodeId)}/files/upload?dir=${encodeURIComponent(
       dir
     )}&rel_path=${encodeURIComponent(relPath)}`
@@ -345,10 +354,13 @@ export const api = {
       }
       xhr.onerror = () => reject(new Error('网络错误，上传中断'))
       xhr.onabort = () => reject(new Error('上传已取消'))
-      xhr.send(file)
+      ensureGrant('files', nodeId).then(() => {
+        if (cancelled) reject(new Error('上传已取消'))
+        else xhr.send(file)
+      }).catch(reject)
     })
 
-    return { promise, abort: () => xhr.abort() }
+    return { promise, abort: () => { cancelled = true; xhr.abort() } }
   },
 
   terminalWSUrl: (params: {

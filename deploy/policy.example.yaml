@@ -1,0 +1,16 @@
+# 新节点在未创建 policy.yaml 时使用以下权限。仅在节点本机修改，重启 Agent 生效。
+permissions:
+  monitoring: true
+  container_logs: true
+  file_read: false
+  file_write: false
+  host_terminal: false
+  docker_terminal: false
+  config_read: false
+  config_write: false
+  self_upgrade: false
+  xray_control: false
+  subscription_relay: false
+allowed_roots:
+  - /srv
+  - /opt/apps

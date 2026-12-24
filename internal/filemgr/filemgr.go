@@ -93,6 +93,9 @@ type Manager struct {
 }
 
 func New(allowedRoots []string, scanDirs []string, maxUploadMB int) *Manager {
+	if len(allowedRoots) == 0 {
+		allowedRoots = scanDirs
+	}
 	roots := make([]string, 0, len(allowedRoots))
 	seen := make(map[string]bool)
 	for _, r := range allowedRoots {
@@ -201,6 +204,9 @@ func isVirtualFSPath(cleanPath string) bool {
 
 // ResolvePath cleans rawPath and validates it against allowed_roots and virtual FS write rules.
 func (m *Manager) ResolvePath(rawPath string, write bool) (string, error) {
+	if len(m.allowedRoots) == 0 {
+		return "", fmt.Errorf("未授权文件目录")
+	}
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
 		p = m.DefaultPath()

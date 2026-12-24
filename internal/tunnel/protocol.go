@@ -1,6 +1,9 @@
 package tunnel
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"hostlens/internal/release"
+)
 
 // Message types exchanged between Hub and Agent over WebSocket.
 const (
@@ -17,13 +20,13 @@ const (
 
 // RPC methods supported in Phase 1 (extensible for Phase 2 actions).
 const (
-	MethodHostInfo        = "host.info"
-	MethodHostServices    = "host.services"
-	MethodHostCron        = "host.cron"
-	MethodConfigRead        = "config.read"
-	MethodSnapshotRefresh   = "snapshot.refresh"
-	MethodContainerLogs     = "container.logs"
-	MethodAgentUpgrade      = "agent.upgrade"
+	MethodHostInfo              = "host.info"
+	MethodHostServices          = "host.services"
+	MethodHostCron              = "host.cron"
+	MethodConfigRead            = "config.read"
+	MethodSnapshotRefresh       = "snapshot.refresh"
+	MethodContainerLogs         = "container.logs"
+	MethodAgentUpgrade          = "agent.upgrade"
 	MethodHostLensConfigGet     = "hostlens.config.get"
 	MethodHostLensConfigPut     = "hostlens.config.put"
 	MethodFilesList             = "files.list"
@@ -76,8 +79,9 @@ type ReportModePayload struct {
 }
 
 type AgentUpgradeParams struct {
-	TargetVersion  string `json:"target_version"`
-	ExpectedSHA256 string `json:"expected_sha256"`
+	Proof          release.Proof `json:"proof"`
+	TargetVersion  string        `json:"target_version"`
+	ExpectedSHA256 string        `json:"expected_sha256"`
 }
 
 type AgentUpgradeResult struct {

@@ -2,6 +2,8 @@ package tunnel
 
 import (
 	"encoding/json"
+	"errors"
+	"hostlens/internal/subhub"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,11 +19,15 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}
-	if _, _, err := store.Create(node.CreateNodeReq{ID: "adaptive-node", Name: "Adaptive"}); err != nil {
+	if _, code, err := store.Create(node.CreateNodeReq{ID: "adaptive-node", Name: "Adaptive"}); err != nil {
 		t.Fatalf("create adaptive node: %v", err)
+	} else if _, err := store.Enroll(code, CredentialHash("adaptive")); err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := store.Create(node.CreateNodeReq{ID: "legacy-node", Name: "Legacy"}); err != nil {
+	if _, code, err := store.Create(node.CreateNodeReq{ID: "legacy-node", Name: "Legacy"}); err != nil {
 		t.Fatalf("create legacy node: %v", err)
+	} else if _, err := store.Enroll(code, CredentialHash("legacy")); err != nil {
+		t.Fatal(err)
 	}
 
 	hub := NewHub(store)
@@ -32,7 +38,8 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 		if err != nil {
 			return
 		}
-		hub.ServeAgent(nodeID, conn, "127.0.0.1")
+		rec, _ := store.Get(nodeID)
+		hub.ServeAuthenticated(rec, conn, "127.0.0.1", func(string) {})
 	}))
 	defer srv.Close()
 
@@ -47,7 +54,7 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 
 	helloAdaptive, _ := json.Marshal(HelloPayload{
 		Version:      "0.4.0",
-		Capabilities: []string{CapAdaptiveReport},
+		Capabilities: []string{CapAdaptiveReport, CapSigned, CapSecure},
 	})
 	if err := adaptiveConn.WriteJSON(Envelope{Type: TypeHello, Payload: helloAdaptive}); err != nil {
 		t.Fatalf("write adaptive hello: %v", err)
@@ -79,12 +86,18 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 
 	helloLegacy, _ := json.Marshal(HelloPayload{
 		Version:      "0.3.0",
-		Capabilities: []string{CapSelfUpgrade},
+		Capabilities: []string{CapSelfUpgrade, CapSigned, CapSecure},
 	})
 	if err := legacyConn.WriteJSON(Envelope{Type: TypeHello, Payload: helloLegacy}); err != nil {
 		t.Fatalf("write legacy hello: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for !store.IsOnline("legacy-node") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := hub.DialSubscription(t.Context(), "legacy-node", "example.org:443"); !errors.Is(err, subhub.ErrRelayUnsupported) {
+		t.Fatal("unsupported agent accepted")
+	}
 
 	// Switch hub to active with wake=true
 	hub.SetReportingActive(true, true)
@@ -114,7 +127,7 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 		}
 	}
 
-	// A concurrent HTTP upgrade may reach ServeAgent after shutdown.
+	// A concurrent HTTP upgrade may reach ServeAuthenticated after shutdown.
 	late, _, err := websocket.DefaultDialer.Dial(wsBase+"?id=adaptive-node", nil)
 	if err != nil {
 		t.Fatal(err)

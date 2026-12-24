@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { api } from '../api'
+import { ensureGrant } from '../StepUp'
 import type { TerminalStatus, TerminalTab } from '../types'
 
 export interface TerminalViewHandle {
@@ -224,70 +225,81 @@ export const TerminalView = forwardRef<TerminalViewHandle, Props>(function Termi
       rows: term.rows || 24,
     })
 
-    const ws = new WebSocket(url)
-    ws.binaryType = 'arraybuffer'
-    wsRef.current = ws
-
-    let gotServerError = false
     let closedByCleanup = false
+    let socket: WebSocket | undefined
+    void ensureGrant('terminal', tab.nodeId).then(() => {
+      if (closedByCleanup) return
+      const ws = new WebSocket(url)
+      socket = ws
+      ws.binaryType = 'arraybuffer'
+      wsRef.current = ws
 
-    ws.onopen = () => {
-      // Wait for {"type":"ready"} before marking fully connected
-    }
+      let gotServerError = false
 
-    ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data))
-        return
+
+      ws.onopen = () => {
+        // Wait for {"type":"ready"} before marking fully connected
       }
-      if (typeof ev.data === 'string') {
-        try {
-          const msg = JSON.parse(ev.data) as {
-            type?: string
-            message?: string
-            reason?: string
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          term.write(new Uint8Array(ev.data))
+          return
+        }
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string
+              message?: string
+              reason?: string
+            }
+            if (msg.type === 'ready') {
+              onStatusChangeRef.current(tab.id, 'connected')
+              requestAnimationFrame(() => {
+                doFit()
+                if (active) term.focus()
+              })
+            } else if (msg.type === 'error') {
+              gotServerError = true
+              const detail = msg.message || '连接终端失败'
+              term.writeln(`\r\n\x1b[31m[错误] ${detail}\x1b[0m`)
+              onStatusChangeRef.current(tab.id, 'error', detail)
+            } else if (msg.type === 'exit') {
+              gotServerError = true
+              const detail = msg.reason || '终端会话已结束'
+              term.writeln(`\r\n\x1b[33m[${detail}]\x1b[0m`)
+              onStatusChangeRef.current(tab.id, 'closed', detail)
+            }
+          } catch {
+            // ignore non-json
           }
-          if (msg.type === 'ready') {
-            onStatusChangeRef.current(tab.id, 'connected')
-            requestAnimationFrame(() => {
-              doFit()
-              if (active) term.focus()
-            })
-          } else if (msg.type === 'error') {
-            gotServerError = true
-            const detail = msg.message || '连接终端失败'
-            term.writeln(`\r\n\x1b[31m[错误] ${detail}\x1b[0m`)
-            onStatusChangeRef.current(tab.id, 'error', detail)
-          } else if (msg.type === 'exit') {
-            gotServerError = true
-            const detail = msg.reason || '终端会话已结束'
-            term.writeln(`\r\n\x1b[33m[${detail}]\x1b[0m`)
-            onStatusChangeRef.current(tab.id, 'closed', detail)
-          }
-        } catch {
-          // ignore non-json
         }
       }
-    }
 
-    ws.onerror = () => {
-      if (!closedByCleanup && !gotServerError) {
-        onStatusChangeRef.current(tab.id, 'error', 'WebSocket 连接失败')
+      ws.onerror = () => {
+        if (!closedByCleanup && !gotServerError) {
+          onStatusChangeRef.current(tab.id, 'error', 'WebSocket 连接失败')
+        }
       }
-    }
 
-    ws.onclose = (ev) => {
-      if (wsRef.current === ws) {
-        wsRef.current = null
+      ws.onclose = (ev) => {
+        if (wsRef.current === ws) {
+          wsRef.current = null
+        }
+        if (closedByCleanup || gotServerError) return
+        const detail = ev.code === 1000 ? '连接已关闭' : `连接已断开 (code ${ev.code})`
+        term.writeln(`\r\n\x1b[90m[${detail}]\x1b[0m`)
+        onStatusChangeRef.current(tab.id, 'closed', detail)
       }
-      if (closedByCleanup || gotServerError) return
-      const detail = ev.code === 1000 ? '连接已关闭' : `连接已断开 (code ${ev.code})`
-      term.writeln(`\r\n\x1b[90m[${detail}]\x1b[0m`)
-      onStatusChangeRef.current(tab.id, 'closed', detail)
-    }
+
+    }).catch(err => {
+      if (!closedByCleanup) onStatusChangeRef.current(tab.id, 'error', String(err))
+    })
 
     return () => {
       closedByCleanup = true
+      const ws = socket
+      if (!ws) return
       if (wsRef.current === ws) {
         wsRef.current = null
       }

@@ -643,7 +643,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                       ([action, label]) => (
                         <button
                           key={action}
-                          disabled={busy || !n.online}
+                          disabled={busy || !n.online || (action !== 'status' && !!n.capabilities?.includes('verified_tls_v1') && !n.capabilities.includes('xray_control'))}
                           className={action === 'stop' ? danger : button}
                           onClick={() => manage(n, action, label)}
                         >

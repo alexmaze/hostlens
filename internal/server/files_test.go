@@ -49,7 +49,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	srv.disableAuthForTest = true
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewTLSServer(srv.Handler())
 	defer ts.Close()
 
 	// 1. Test Local Node Upload + List + Read + Download
@@ -58,7 +58,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 		ts.URL+"/api/nodes/local/files/upload?dir="+url.QueryEscape(localRoot)+"&rel_path="+url.QueryEscape("dir1/hello.txt"),
 		strings.NewReader("local-content-123"),
 	)
-	upResp, err := http.DefaultClient.Do(upReq)
+	upResp, err := ts.Client().Do(upReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 		t.Fatalf("local upload status = %d", upResp.StatusCode)
 	}
 
-	dlResp, err := http.Get(ts.URL + "/api/nodes/local/files/download?path=" + url.QueryEscape(filepath.Join(localRoot, "dir1/hello.txt")))
+	dlResp, err := ts.Client().Get(ts.URL + "/api/nodes/local/files/download?path=" + url.QueryEscape(filepath.Join(localRoot, "dir1/hello.txt")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +91,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	agentCfg.Agent.SnapshotSeconds = 60
 	agentCfg.FileManager.AllowedRoots = []string{remoteRoot}
 
+	configureTestAgent(t, ts, nodeStore, agentCfg, rawToken, []string{remoteRoot})
 	agent := tunnel.NewAgent(agentCfg)
 	agentCtx, agentCancel := context.WithCancel(context.Background())
 	defer agentCancel()
@@ -116,7 +117,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 		ts.URL+"/api/nodes/"+rec.ID+"/files/upload?dir="+url.QueryEscape(remoteRoot)+"&rel_path="+url.QueryEscape("sub/big.txt"),
 		bytes.NewReader(payload),
 	)
-	rUpResp, err := http.DefaultClient.Do(rUpReq)
+	rUpResp, err := ts.Client().Do(rUpReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	}
 
 	// 4. Stream raw download from remote Agent through Hub transfer pipe
-	rDlResp, err := http.Get(ts.URL + "/api/nodes/" + rec.ID + "/files/download?path=" + url.QueryEscape(filepath.Join(remoteRoot, "sub/big.txt")))
+	rDlResp, err := ts.Client().Get(ts.URL + "/api/nodes/" + rec.ID + "/files/download?path=" + url.QueryEscape(filepath.Join(remoteRoot, "sub/big.txt")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestFileManagerLocalAndRemoteAgentFlow(t *testing.T) {
 	}
 
 	// 5. Stream folder zip download from remote Agent
-	zResp, err := http.Get(ts.URL + "/api/nodes/" + rec.ID + "/files/download?format=zip&path=" + url.QueryEscape(filepath.Join(remoteRoot, "sub")))
+	zResp, err := ts.Client().Get(ts.URL + "/api/nodes/" + rec.ID + "/files/download?format=zip&path=" + url.QueryEscape(filepath.Join(remoteRoot, "sub")))
 	if err != nil {
 		t.Fatal(err)
 	}

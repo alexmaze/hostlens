@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # HostLens Hub updater:
-# Downloads amd64 + arm64 binaries & checksums.txt from GitHub Releases,
+# Downloads amd64 + arm64 binaries & signed metadata from GitHub Releases,
 # verifies SHA256, updates dist-bins/ and bin/hostlens atomically,
 # and restarts the hostlens systemd service.
 
@@ -65,7 +65,7 @@ fi
 if [[ -z "$VERSION_TAG" ]]; then
   echo "==> Checking latest release for ${REPO}..."
   API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-  RELEASE_JSON="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: HostLens-Updater" "${CURL_AUTH_ARGS[@]}" "$API_URL")"
+  RELEASE_JSON="$(curl --proto "=https" --proto-redir "=https" -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: HostLens-Updater" "${CURL_AUTH_ARGS[@]}" "$API_URL")"
   VERSION_TAG="$(printf '%s' "$RELEASE_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [[ -z "$VERSION_TAG" ]]; then
     echo "Error: failed to determine latest tag_name from GitHub API." >&2
@@ -94,18 +94,21 @@ download_asset() {
   local url="${BASE_DL}/${name}"
   echo "==> Downloading ${name}..."
   if [[ -n "$PROXY_URL" ]]; then
-    curl -fL --progress-bar -o "${TMP_DIR}/${name}" "$url"
+    curl --proto "=https" --proto-redir "=https" -fL --progress-bar -o "${TMP_DIR}/${name}" "$url"
   else
-    curl -fL --progress-bar "${CURL_AUTH_ARGS[@]}" -o "${TMP_DIR}/${name}" "$url"
+    curl --proto "=https" --proto-redir "=https" -fL --progress-bar "${CURL_AUTH_ARGS[@]}" -o "${TMP_DIR}/${name}" "$url"
   fi
 }
 
-download_asset "checksums.txt"
+download_asset "manifest.json"
+download_asset "manifest.sig"
 download_asset "hostlens-linux-amd64"
 download_asset "hostlens-linux-arm64"
 
-echo "==> Verifying SHA256 checksums..."
-(cd "$TMP_DIR" && sha256sum -c checksums.txt)
+echo "==> Verifying signed release and rollback floor..."
+current=$("$BIN_PATH" -version | awk '{print $2}')
+[[ $current == v* ]] || exit 1
+/usr/local/sbin/hostlens-verify "$TMP_DIR" "$VERSION_TAG" "$current"
 
 chmod 0755 "${TMP_DIR}/hostlens-linux-amd64" "${TMP_DIR}/hostlens-linux-arm64"
 
@@ -120,8 +123,10 @@ install -m 0755 "${TMP_DIR}/hostlens-linux-amd64" "${DIST_DIR}/hostlens-linux-am
 mv -f "${DIST_DIR}/hostlens-linux-amd64.new" "${DIST_DIR}/hostlens-linux-amd64"
 install -m 0755 "${TMP_DIR}/hostlens-linux-arm64" "${DIST_DIR}/hostlens-linux-arm64.new"
 mv -f "${DIST_DIR}/hostlens-linux-arm64.new" "${DIST_DIR}/hostlens-linux-arm64"
-install -m 0644 "${TMP_DIR}/checksums.txt" "${DIST_DIR}/checksums.txt.new"
-mv -f "${DIST_DIR}/checksums.txt.new" "${DIST_DIR}/checksums.txt"
+for metadata in manifest.json manifest.sig; do
+  install -m 0644 "$TMP_DIR/$metadata" "$DIST_DIR/$metadata.new"
+  mv -f "$DIST_DIR/$metadata.new" "$DIST_DIR/$metadata"
+done
 
 echo "==> Atomically replacing ${BIN_PATH}..."
 if [[ -f "$BIN_PATH" ]]; then
@@ -133,13 +138,13 @@ mv -f "${BIN_PATH}.new" "$BIN_PATH"
 if [[ "$NO_RESTART" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
   if systemctl list-unit-files "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     echo "==> Restarting systemd service ${SERVICE_NAME}.service..."
-    systemctl restart "${SERVICE_NAME}.service"
-    sleep 1
-    if systemctl is-active --quiet "${SERVICE_NAME}.service"; then
+    if systemctl restart "${SERVICE_NAME}.service" && sleep 4 && systemctl is-active --quiet "${SERVICE_NAME}.service"; then
       echo "==> ${SERVICE_NAME}.service is active."
     else
       echo "Error: ${SERVICE_NAME}.service failed to start!" >&2
-      systemctl status "${SERVICE_NAME}.service" --no-pager >&2 || true
+      install -m 0755 "$BIN_PATH.bak" "$BIN_PATH.restore"
+      mv -f "$BIN_PATH.restore" "$BIN_PATH"
+      systemctl restart "${SERVICE_NAME}.service"
       exit 1
     fi
   fi

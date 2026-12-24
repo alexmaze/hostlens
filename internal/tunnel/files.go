@@ -2,7 +2,8 @@ package tunnel
 
 import (
 	"context"
-	"crypto/tls"
+	"hostlens/internal/config"
+
 	"encoding/json"
 	"fmt"
 	"io"
@@ -220,35 +221,17 @@ func buildAgentTransferURL(rawHubURL, transferID string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("agent.hub_url is required")
 	}
-	u, err := url.Parse(raw)
+	u, err := config.SecureURL(raw, true)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "ws":
-		u.Scheme = "http"
-	case "wss":
-		u.Scheme = "https"
-	case "http", "https":
-	default:
-		return "", fmt.Errorf("unsupported hub_url scheme: %s", u.Scheme)
-	}
+	u.Scheme = "https"
 	basePath := strings.TrimRight(u.Path, "/")
 	basePath = strings.TrimSuffix(basePath, "/api/agent/connect")
 	u.Path = fmt.Sprintf("%s/api/agent/transfer/%s", basePath, url.PathEscape(transferID))
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String(), nil
-}
-
-func (a *Agent) transferHTTPClient() *http.Client {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
-	if a.cfg.Agent.InsecureSkipVerify {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-	return &http.Client{Transport: tr}
 }
 
 // pushDownloadStream streams the requested file/archive directly to Hub's transfer endpoint.
@@ -276,13 +259,21 @@ func (a *Agent) pushDownloadStream(ctx context.Context, params FilesDownloadPara
 		_ = pr.Close()
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.cfg.Agent.Token)
+	token, err := a.cfg.AgentToken()
+	if err != nil {
+		return err
+	}
+	client, err := a.cfg.Agent.Client()
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", meta.ContentType)
 	if meta.ContentLength >= 0 {
 		req.ContentLength = meta.ContentLength
 	}
 
-	resp, err := a.transferHTTPClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		_ = pr.Close()
 		return err
@@ -306,9 +297,17 @@ func (a *Agent) pullUploadStream(ctx context.Context, params FilesUploadTransfer
 	if err != nil {
 		return nil, 500, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.cfg.Agent.Token)
+	token, err := a.cfg.AgentToken()
+	if err != nil {
+		return nil, 502, err
+	}
+	client, err := a.cfg.Agent.Client()
+	if err != nil {
+		return nil, 502, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := a.transferHTTPClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 502, fmt.Errorf("connect hub transfer failed: %w", err)
 	}

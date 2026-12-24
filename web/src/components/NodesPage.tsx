@@ -288,7 +288,7 @@ export function NodesPage({
     setActionNotice('')
     setUpgradingAll(true)
     try {
-      const res = await api.upgradeAllNodes()
+      const res = await api.upgradeAllNodes(autoUpdatableNodes.map(n => n.id))
       if (res.started.length > 0) {
         setActionNotice(`已向 ${res.started.length} 台节点下发更新任务，正在后台升级并重连...`)
       } else if (res.skipped.length > 0) {
@@ -304,19 +304,18 @@ export function NodesPage({
     }
   }
 
-  const handleRotateToken = async (n: NodeView) => {
-    if (!confirm(`确定要重置节点「${n.name}」的 Token 吗？旧 Agent 连接将被立即断开，需要在目标机更新配置或重跑安装命令。`)) {
-      return
-    }
+  const handleRotateToken = async (n: NodeView, revoke = false) => {
+    const online = n.online && n.capabilities?.includes('rotate_v1') && !revoke
+    const action = !n.enrolled ? '重新签发注册码' : online ? '在线轮换凭据并短暂重连' : '立即撤销凭据并要求在目标机重新注册'
+    if (!confirm(`确定为「${n.name}」${action}？`)) return
     setActionError('')
     try {
-      const res = await api.rotateNodeToken(n.id)
-      setInstallInfo({
-        title: 'Token 已重置',
-        nodeName: n.name,
-        token: res.token,
-        command: res.install_command,
-      })
+      const res = n.enrolled ? await api.rotateNodeToken(n.id, !online) : await api.reissueEnrollment(n.id)
+      if ('reconnecting' in res) {
+        setActionNotice('凭据已轮换，等待 Agent 重新连接')
+      } else {
+        setInstallInfo({title: '重新注册', nodeName: n.name, token: res.enrollment_code, command: res.install_command})
+      }
       onNodesChanged()
     } catch (err) {
       setActionError(String(err))
@@ -567,17 +566,19 @@ export function NodesPage({
                       {n.online && (
                         <>
                           <button
+                            disabled={!n.is_local && !n.capabilities?.includes(n.capabilities.includes("verified_tls_v1") ? "host_terminal" : "terminal")}
                             onClick={() => onOpenTerminal(n)}
                             title={
                               n.is_local || n.capabilities?.includes('terminal')
                                 ? '打开宿主机终端'
-                                : '打开终端（需升级 Agent 至最新版）'
+                                : '未授权宿主机终端'
                             }
                             className="p-1.5 rounded-md text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                           >
                             <Terminal className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            disabled={!n.supports_file_manager}
                             onClick={() => onOpenFiles(n.id)}
                             title="浏览该节点文件"
                             className="p-1.5 rounded-md text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
@@ -641,7 +642,7 @@ export function NodesPage({
                             ))}
                           <button
                             onClick={() => handleRotateToken(n)}
-                            title="重置 Token / 获取安装命令"
+                            title="轮换凭据 / 重新注册"
                             className="p-1.5 rounded-md text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                           >
                             <KeyRound className="w-3.5 h-3.5" />
@@ -658,6 +659,14 @@ export function NodesPage({
                       )}
                     </div>
                   </div>
+
+                  {!n.is_local && <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+                    <span>{!n.online ? '离线 · 连接未验证' : n.capabilities?.includes('verified_tls_v1') ? 'WSS · Agent 已验证证书' : '旧版 · 证书校验未验证'}</span>
+                    <span>{n.capabilities?.includes('signed_upgrade_v1') ? '支持验签' : '待迁移'}</span>
+                    <span>{n.capabilities?.includes('host_terminal') ? '宿主机终端已授权' : n.capabilities?.includes('verified_tls_v1') ? '受本地策略限制' : '权限未验证'}</span>
+                    <span>{n.rotated_at ? '凭据更新 ' + formatRelativeTime(n.rotated_at) : n.enrolled ? '旧凭据' : '待注册'}</span>
+                    {n.enrolled && n.online && <button className="text-rose-600" onClick={e => {e.stopPropagation(); void handleRotateToken(n, true)}}>紧急撤销</button>}
+                  </div>}
 
                   {/* Hub Upgrade Status Banner */}
                   {n.is_local &&
@@ -902,7 +911,7 @@ export function NodesPage({
             setInstallInfo({
               title: '服务器节点已创建',
               nodeName: res.node.name,
-              token: res.token,
+              token: res.enrollment_code,
               command: res.install_command,
             })
             onNodesChanged()
@@ -1011,7 +1020,7 @@ function AddNodeModal({
   onCreated,
 }: {
   onClose: () => void
-  onCreated: (res: { node: NodeView; token: string; install_command: string }) => void
+  onCreated: (res: { node: NodeView; enrollment_code: string; install_command: string }) => void
 }) {
   const [name, setName] = useState('')
   const [id, setId] = useState('')
@@ -1183,6 +1192,7 @@ function EditNodeModal({
   }, [])
 
   const canManageConfig = node.is_local || (node.online && node.supports_config_manage)
+  const canEditConfig = node.is_local || !!node.capabilities?.includes('config_write')
   const isDirty = configLoaded && yamlContent !== originalYaml
 
   const loadConfig = async () => {
@@ -1459,7 +1469,7 @@ function EditNodeModal({
             <div className="font-medium text-zinc-800 dark:text-zinc-200">
               当前 Agent 版本 (v{node.agent_version || '未知'}) 暂不支持远程配置管理
             </div>
-            <p>请先关闭弹窗，在服务器总览页点击该节点的「更新」将 Agent 升级至最新版后再操作。</p>
+            <p>请检查节点本地策略是否开启配置读取，并确认 Agent 已完成迁移。</p>
           </div>
         ) : (
           <form onSubmit={handleConfigSave} className="space-y-3 text-xs">
@@ -1496,6 +1506,7 @@ function EditNodeModal({
                 rows={15}
                 spellCheck={false}
                 value={yamlContent}
+                readOnly={!canEditConfig}
                 onChange={(e) => setYamlContent(e.target.value)}
                 onKeyDown={handleYamlKeyDown}
                 disabled={savingConfig || !!restartingMsg}
@@ -1505,7 +1516,7 @@ function EditNodeModal({
             )}
 
             <div className="rounded-lg bg-zinc-100/80 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 px-3 py-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-              保存前会严格校验 YAML 语法与合法字段，自动备份原文件为{' '}
+              {!canEditConfig ? '当前仅可查看。' : node.is_local ? '密钥和安全设置仅允许本机修改。' : '仅允许调整心跳和快照间隔。'}保存前会校验 YAML 并备份原文件为{' '}
               <code className="font-mono">.bak</code> 并原子替换；保存成功后将自动重启该节点的{' '}
               <code className="font-mono">hostlens</code> 进程使其生效（约 3 秒）。
             </div>
@@ -1534,7 +1545,7 @@ function EditNodeModal({
               </button>
               <button
                 type="submit"
-                disabled={!configLoaded || configLoading || savingConfig || !!restartingMsg || !isDirty}
+                disabled={!canEditConfig || !configLoaded || configLoading || savingConfig || !!restartingMsg || !isDirty}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium cursor-pointer disabled:opacity-50"
               >
                 {savingConfig && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -1595,17 +1606,13 @@ function InstallCommandModal({
         </div>
 
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          在目标云服务器上以 root 执行以下一键安装/升级命令（幂等，自动下载同架构二进制、写入{' '}
-          <code className="font-mono">/etc/hostlens/agent.yaml</code> 并注册 systemd 服务）。
-          <span className="text-amber-600 dark:text-amber-400 font-medium">
-            {' '}
-            Token 仅展示这一次，请妥善保存。
-          </span>
+          请先通过可信渠道验签并安装 HostLens，然后在目标机执行以下命令，按提示输入注册码。
+          <span className="text-amber-600 dark:text-amber-400">注册码仅可使用一次，5 分钟后过期。新节点默认仅监控和读取日志。</span>
         </p>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-zinc-500">
-            <span>一键安装 / 升级命令</span>
+            <span>节点注册命令</span>
             <button
               onClick={() => copy(command, 'cmd')}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 cursor-pointer"
@@ -1621,13 +1628,13 @@ function InstallCommandModal({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs text-zinc-500">
-            <span>专属 Agent Token</span>
+            <span>一次性注册码</span>
             <button
               onClick={() => copy(token, 'token')}
               className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
             >
               {copiedToken ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-              <span>{copiedToken ? '已复制' : '复制 Token'}</span>
+              <span>{copiedToken ? '已复制' : '复制注册码'}</span>
             </button>
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 font-mono text-xs break-all text-zinc-700 dark:text-zinc-300">
@@ -1661,8 +1668,7 @@ function LegacyUpgradeModal({
 }) {
   const [copied, setCopied] = useState(false)
   const base = publicUrl.replace(/\/+$/, '')
-  const command = `TOKEN=$(awk '/token:/{gsub(/"/,"",$2);print $2}' /etc/hostlens/agent.yaml) && curl -fsSL -H "Authorization: Bearer $TOKEN" "${base}/api/agent/install.sh" | sudo bash`
-
+  const command = 'sudo ./scripts/install-agent.sh ./dist-bins ' + hubVersion
   const handleCopy = () => {
     navigator.clipboard.writeText(command)
     setCopied(true)
@@ -1689,9 +1695,7 @@ function LegacyUpgradeModal({
         </div>
 
         <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-          节点当前运行旧版 Agent（<span className="font-mono">v{node.agent_version || '未知'}</span>），尚未内置远程自更新能力。请在目标机以 root 执行以下一次性命令升级至{' '}
-          <span className="font-mono text-zinc-800 dark:text-zinc-200">v{hubVersion}</span>
-          （自动复用 <code className="font-mono">/etc/hostlens/agent.yaml</code> 中的现有 Token，无需重置）；升级完成后，以后均可在网页上一键更新。
+          请从可信渠道获取安装工具、发布公钥和签名包，在目标机核对 {base} 和本地权限策略，然后执行原地升级。已禁用自升级的节点需要在本机管理策略。
         </p>
 
         <div className="space-y-2">

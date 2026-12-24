@@ -38,7 +38,7 @@ var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  8192,
 	WriteBufferSize: 8192,
 	CheckOrigin: func(r *http.Request) bool {
-		return true
+		return r.Header.Get("Origin") == ""
 	},
 }
 
@@ -53,6 +53,8 @@ type Server struct {
 	hub                 *tunnel.Hub
 	trustedProxies      *trustedProxyMatcher
 	agentAuthLimiter    *authFailLimiter
+	nodeLimiter         *authFailLimiter
+	steps               stepStore
 	webLoginIPLimiter   *authFailLimiter
 	webLoginAcctLimiter *authFailLimiter
 	disableAuthForTest  bool
@@ -95,6 +97,7 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		auth:                authStore,
 		hub:                 tunnel.NewHub(nodeStore),
 		trustedProxies:      newTrustedProxyMatcher(cfg.TrustedProxies),
+		nodeLimiter:         newAuthFailLimiter(12, time.Minute, time.Minute),
 		agentAuthLimiter:    newAuthFailLimiter(20, time.Minute, 5*time.Minute),
 		webLoginIPLimiter:   newAuthFailLimiter(5, 5*time.Minute, 15*time.Minute),
 		webLoginAcctLimiter: newAuthFailLimiter(10, 5*time.Minute, 15*time.Minute),
@@ -285,7 +288,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/hub/release", s.handleHubRelease)
-	mux.HandleFunc("POST /api/hub/upgrade", s.handleHubUpgrade)
+	mux.HandleFunc("POST /api/hub/upgrade", s.privileged("upgrade", s.handleHubUpgrade))
 
 	// Built-in Web authentication & security settings endpoints
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
@@ -305,12 +308,12 @@ func (s *Server) Handler() http.Handler {
 
 	// Node management endpoints
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
-	mux.HandleFunc("POST /api/nodes", s.handleCreateNode)
-	mux.HandleFunc("POST /api/nodes/upgrade-all", s.handleUpgradeAllNodes)
+	mux.HandleFunc("POST /api/nodes", s.privileged("create", s.handleCreateNode))
+	mux.HandleFunc("POST /api/nodes/upgrade-all", s.privileged("batch", s.handleUpgradeAllNodes))
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handleUpdateNode)
-	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
-	mux.HandleFunc("POST /api/nodes/{id}/rotate-token", s.handleRotateNodeToken)
-	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.handleUpgradeNode)
+	mux.HandleFunc("DELETE /api/nodes/{id}", s.privileged("delete", s.handleDeleteNode))
+	mux.HandleFunc("POST /api/nodes/{id}/rotate-token", s.privileged("credential", s.handleRotateNodeToken))
+	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.privileged("upgrade", s.handleUpgradeNode))
 
 	// Per-node data endpoints
 	mux.HandleFunc("GET /api/nodes/{id}/host", s.handleNodeHost)
@@ -318,25 +321,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nodes/{id}/cron", s.handleNodeCron)
 	mux.HandleFunc("GET /api/nodes/{id}/config-file", s.handleNodeConfigFile)
 	mux.HandleFunc("GET /api/nodes/{id}/hostlens-config", s.handleGetNodeHostLensConfig)
-	mux.HandleFunc("PUT /api/nodes/{id}/hostlens-config", s.handlePutNodeHostLensConfig)
+	mux.HandleFunc("PUT /api/nodes/{id}/hostlens-config", s.privileged("config", s.handlePutNodeHostLensConfig))
 	mux.HandleFunc("GET /api/nodes/{id}/containers/{cid}/logs", s.handleNodeContainerLogs)
-	mux.HandleFunc("GET /api/nodes/{id}/terminal/ws", s.handleNodeTerminalWS)
+	mux.HandleFunc("GET /api/nodes/{id}/terminal/ws", s.privileged("terminal", s.handleNodeTerminalWS))
 	mux.HandleFunc("PUT /api/nodes/{id}/meta", s.handleNodeUpdateMeta)
 
 	// Per-node file manager endpoints
 	mux.HandleFunc("GET /api/nodes/{id}/files/list", s.handleFilesList)
 	mux.HandleFunc("GET /api/nodes/{id}/files/read", s.handleFilesRead)
-	mux.HandleFunc("PUT /api/nodes/{id}/files/write", s.handleFilesWrite)
-	mux.HandleFunc("POST /api/nodes/{id}/files/mkdir", s.handleFilesMkdir)
-	mux.HandleFunc("POST /api/nodes/{id}/files/touch", s.handleFilesTouch)
-	mux.HandleFunc("POST /api/nodes/{id}/files/rename", s.handleFilesRename)
-	mux.HandleFunc("POST /api/nodes/{id}/files/move", s.handleFilesMove)
-	mux.HandleFunc("POST /api/nodes/{id}/files/copy", s.handleFilesCopy)
-	mux.HandleFunc("POST /api/nodes/{id}/files/delete", s.handleFilesDelete)
-	mux.HandleFunc("POST /api/nodes/{id}/files/chmod", s.handleFilesChmod)
-	mux.HandleFunc("POST /api/nodes/{id}/files/extract", s.handleFilesExtract)
+	mux.HandleFunc("PUT /api/nodes/{id}/files/write", s.privileged("files", s.handleFilesWrite))
+	mux.HandleFunc("POST /api/nodes/{id}/files/mkdir", s.privileged("files", s.handleFilesMkdir))
+	mux.HandleFunc("POST /api/nodes/{id}/files/touch", s.privileged("files", s.handleFilesTouch))
+	mux.HandleFunc("POST /api/nodes/{id}/files/rename", s.privileged("files", s.handleFilesRename))
+	mux.HandleFunc("POST /api/nodes/{id}/files/move", s.privileged("files", s.handleFilesMove))
+	mux.HandleFunc("POST /api/nodes/{id}/files/copy", s.privileged("files", s.handleFilesCopy))
+	mux.HandleFunc("POST /api/nodes/{id}/files/delete", s.privileged("files", s.handleFilesDelete))
+	mux.HandleFunc("POST /api/nodes/{id}/files/chmod", s.privileged("files", s.handleFilesChmod))
+	mux.HandleFunc("POST /api/nodes/{id}/files/extract", s.privileged("files", s.handleFilesExtract))
 	mux.HandleFunc("GET /api/nodes/{id}/files/download", s.handleFilesDownload)
-	mux.HandleFunc("POST /api/nodes/{id}/files/upload", s.handleFilesUpload)
+	mux.HandleFunc("POST /api/nodes/{id}/files/upload", s.privileged("files", s.handleFilesUpload))
 
 	// Aggregated / flexible snapshot endpoint (?node=all|<id>&refresh=1)
 	mux.HandleFunc("GET /api/snapshot", s.handleSnapshot)
@@ -355,7 +358,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Agent tunnel & deployment endpoints (bypass Caddy web basic_auth; authenticated by agent token)
 	mux.HandleFunc("GET /api/agent/connect", s.handleAgentConnect)
-	mux.HandleFunc("GET /api/agent/install.sh", s.handleAgentInstallScript)
+	mux.HandleFunc("POST /api/agent/enroll", s.handleEnroll)
+	mux.HandleFunc("POST /api/nodes/{id}/enrollment", s.privileged("enrollment", func(w http.ResponseWriter, r *http.Request) { s.issueCode(w, r, false) }))
+	mux.HandleFunc("POST /api/auth/step-up", s.handleStepUp)
 	mux.HandleFunc("GET /api/agent/binary/{os}/{arch}", s.handleAgentBinary)
 	mux.HandleFunc("POST /api/agent/transfer/{tid}", s.handleAgentTransferPush)
 	mux.HandleFunc("GET /api/agent/transfer/{tid}", s.handleAgentTransferPull)
@@ -447,7 +452,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		"hub_version":    version.Version,
 		"hub_commit":     version.Commit,
 		"hub_build_time": version.BuildTime,
-		"public_url":     s.publicBaseURL(r),
+		"public_url":     strings.TrimRight(s.cfg.PublicURL, "/"),
 	})
 }
 
@@ -455,6 +460,10 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req node.CreateNodeReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body: "+err.Error())
+		return
+	}
+	if _, err := config.SecureURL(s.cfg.PublicURL, false); err != nil {
+		writeError(w, 409, "请先配置 HTTPS public_url")
 		return
 	}
 	rec, rawToken, err := s.nodes.Create(req)
@@ -466,13 +475,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	view, _ := s.nodes.GetView(rec.ID)
-	baseURL := s.publicBaseURL(r)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"node":            view,
-		"token":           rawToken,
-		"install_command": fmt.Sprintf(`curl -fsSL "%s/api/agent/install.sh?token=%s" | sudo bash`, baseURL, rawToken),
-	})
+	s.enrollmentResponse(w, 201, rec.ID, rawToken, rec.EnrollmentExpires)
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -496,8 +499,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.hub.Disconnect(id)
-	s.upgrades.delete(id)
+
 	if err := s.nodes.Delete(id); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, node.ErrNotFound) {
@@ -508,30 +510,11 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.hub.Disconnect(id)
+	s.transfers.revoke(id)
+	s.upgrades.delete(id)
 	_ = s.meta.DeleteNode(id)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
-}
-
-func (s *Server) handleRotateNodeToken(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	rawToken, err := s.nodes.RotateToken(id)
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, node.ErrNotFound) {
-			status = http.StatusNotFound
-		} else if errors.Is(err, node.ErrIsLocal) {
-			status = http.StatusBadRequest
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	s.hub.Disconnect(id)
-	baseURL := s.publicBaseURL(r)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"node_id":         id,
-		"token":           rawToken,
-		"install_command": fmt.Sprintf(`curl -fsSL "%s/api/agent/install.sh?token=%s" | sudo bash`, baseURL, rawToken),
-	})
 }
 
 // --- Agent WebSocket Endpoint ---
@@ -541,40 +524,23 @@ func (s *Server) handleAgentConnect(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	remoteIP := extractClientPublicIP(r)
+	ip := s.clientIP(r)
+	if ok, _ := s.nodeLimiter.Allow(rec.ID); !ok {
+		writeError(w, 429, "节点连接过于频繁")
+		return
+	}
+	s.nodeLimiter.RecordFailure(rec.ID)
+	if s.nodes.IsOnline(rec.ID) {
+		s.nodeEvent("agent_duplicate", rec.ID, ip)
+		writeError(w, 409, "已有在线连接")
+		return
+	}
+	remoteIP := parsePublicIP(ip)
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	s.hub.ServeAgent(rec.ID, conn, remoteIP)
-}
-
-func extractClientPublicIP(r *http.Request) string {
-	candidates := make([]string, 0, 4)
-	if v := r.Header.Get("CF-Connecting-IP"); v != "" {
-		candidates = append(candidates, v)
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			candidates = append(candidates, part)
-		}
-	}
-	if v := r.Header.Get("X-Real-IP"); v != "" {
-		candidates = append(candidates, v)
-	}
-	if r.RemoteAddr != "" {
-		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			candidates = append(candidates, host)
-		} else {
-			candidates = append(candidates, r.RemoteAddr)
-		}
-	}
-	for _, raw := range candidates {
-		if ip := parsePublicIP(raw); ip != "" {
-			return ip
-		}
-	}
-	return ""
+	s.hub.ServeAuthenticated(rec, conn, remoteIP, func(event string) { s.nodeEvent(event, rec.ID, ip) })
 }
 
 func parsePublicIP(raw string) string {
@@ -777,10 +743,10 @@ func (s *Server) serveNodeConfigFile(w http.ResponseWriter, r *http.Request, nod
 
 	if rec.IsLocal {
 		snap := s.getLocalSnapshot(r.Context(), false)
-		res, status, err := collector.ReadWhitelistedConfigFile(reqPath, snap.AllowedFiles)
+		res, status, err := collector.ReadWhitelistedConfigFile(s.cfg, reqPath, snap.AllowedFiles)
 		if status == http.StatusForbidden {
 			snap = s.getLocalSnapshot(r.Context(), true)
-			res, status, err = collector.ReadWhitelistedConfigFile(reqPath, snap.AllowedFiles)
+			res, status, err = collector.ReadWhitelistedConfigFile(s.cfg, reqPath, snap.AllowedFiles)
 		}
 		if err != nil {
 			writeError(w, status, err.Error())
@@ -914,7 +880,7 @@ func (s *Server) handleGetNodeHostLensConfig(w http.ResponseWriter, r *http.Requ
 	}
 
 	if rec.IsLocal {
-		content, err := config.ReadRawOrMarshal(s.cfg.FilePath, s.cfg)
+		content, err := s.cfg.EditorText()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "读取配置文件失败: "+err.Error())
 			return
@@ -943,6 +909,12 @@ func (s *Server) handleGetNodeHostLensConfig(w http.ResponseWriter, r *http.Requ
 		writeTunnelError(w, err)
 		return
 	}
+	var err error
+	res.Content, err = config.Redact(res.Content)
+	if err != nil {
+		writeError(w, 502, "invalid config")
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -965,7 +937,7 @@ func (s *Server) handlePutNodeHostLensConfig(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := config.WriteRawFileAtomic(s.cfg.FilePath, req.Content); err != nil {
+		if err := s.cfg.SaveEditor(req.Content, "hub"); err != nil {
 			writeError(w, http.StatusInternalServerError, "写入配置文件失败: "+err.Error())
 			return
 		}
