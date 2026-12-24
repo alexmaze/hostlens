@@ -42,7 +42,7 @@ jobs:
           pnpm build
 
       - name: Run Go tests
-        run: go test ./...
+        run: ./scripts/ci-go-test.sh
 
       - name: Build cross-arch release binaries
         run: |

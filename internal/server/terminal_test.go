@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,8 +41,19 @@ func newTestTerminalServer(t *testing.T) (*Server, *httptest.Server) {
 	srv.disableAuthForTest = true
 	t.Cleanup(srv.Close)
 
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
+	// httptest does not wait for upgraded WebSockets. The terminal handler
+	// writes a closing audit record before the test data directory can go away.
+	var handlers sync.WaitGroup
+	handler := srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		ts.Close()
+		handlers.Wait()
+	})
 	return srv, ts
 }
 
