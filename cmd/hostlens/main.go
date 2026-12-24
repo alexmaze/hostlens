@@ -101,5 +101,4 @@ func main() {
 	default:
 		log.Fatalf("unknown mode %q (expected hub or agent)", cfg.Mode)
 	}
-	os.Exit(0)
 }

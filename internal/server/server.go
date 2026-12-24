@@ -43,11 +43,11 @@ var wsUpgrader = websocket.Upgrader{
 }
 
 type Server struct {
-	cfg        *config.Config
-	docker     *collector.DockerCollector
-	host       *collector.HostCollector
-	aggregator *collector.Aggregator
-	meta       *meta.Store
+	cfg                 *config.Config
+	docker              *collector.DockerCollector
+	host                *collector.HostCollector
+	aggregator          *collector.Aggregator
+	meta                *meta.Store
 	nodes               *node.Store
 	auth                *auth.Store
 	hub                 *tunnel.Hub
@@ -75,6 +75,7 @@ type Server struct {
 
 	stopLocal    context.CancelFunc
 	stopWatchdog context.CancelFunc
+	workers      sync.WaitGroup
 	onRestart    func()
 }
 
@@ -119,7 +120,7 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 	} else {
 		s.subhub = subscriptions
 	}
-	go s.runViewerWatchdog(wdCtx, 15*time.Second)
+	s.workers.Go(func() { s.runViewerWatchdog(wdCtx, 15*time.Second) })
 
 	if cfg.LocalNode.IsEnabled() {
 		hostname, _ := os.Hostname()
@@ -134,7 +135,7 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		)
 		ctx, cancel := context.WithCancel(context.Background())
 		s.stopLocal = cancel
-		go s.runLocalCollectorLoop(ctx)
+		s.workers.Go(func() { s.runLocalCollectorLoop(ctx) })
 	}
 
 	return s
@@ -147,6 +148,11 @@ func (s *Server) Close() {
 	if s.stopLocal != nil {
 		s.stopLocal()
 	}
+	// Stop snapshot producers before waiting for their asynchronous writes.
+	if s.hub != nil {
+		s.hub.Close()
+	}
+	s.workers.Wait()
 	if s.nodes != nil {
 		s.nodes.Wait()
 	}

@@ -107,9 +107,21 @@ func TestHubAdaptiveReportModeBroadcast(t *testing.T) {
 		t.Fatalf("expected legacy agent not to receive report_mode, got %+v", legacyEnv)
 	}
 
-	// Cleanly disconnect before TempDir cleanup so store.SetOnline doesn't race with TempDir removal
-	hub.Disconnect("adaptive-node")
-	hub.Disconnect("legacy-node")
-	_ = adaptiveConn.Close()
-	_ = legacyConn.Close()
+	hub.Close()
+	for _, id := range []string{"adaptive-node", "legacy-node"} {
+		if _, err := hub.getSession(id); err == nil || store.IsOnline(id) {
+			t.Fatalf("agent %s still active after hub shutdown", id)
+		}
+	}
+
+	// A concurrent HTTP upgrade may reach ServeAgent after shutdown.
+	late, _, err := websocket.DefaultDialer.Dial(wsBase+"?id=adaptive-node", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	_ = late.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := late.ReadMessage(); err == nil || store.IsOnline("adaptive-node") {
+		t.Fatal("closed hub accepted a late agent")
+	}
 }

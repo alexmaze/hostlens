@@ -41,6 +41,8 @@ type Hub struct {
 	store           *node.Store
 	mu              sync.RWMutex
 	sessions        map[string]*AgentSession
+	closed          bool
+	sessionWG       sync.WaitGroup
 	seq             atomic.Uint64
 	onHello         func(nodeID string, hp HelloPayload)
 	reportingActive atomic.Bool
@@ -97,6 +99,13 @@ func (h *Hub) ServeAgent(nodeID string, conn *websocket.Conn, remoteIP string) {
 	sess := newAgentSession(nodeID, conn, remoteIP, h)
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		sess.Close()
+		return
+	}
+	h.sessionWG.Add(1)
+	defer h.sessionWG.Done()
 	if old, ok := h.sessions[nodeID]; ok {
 		old.Close()
 	}
@@ -119,6 +128,18 @@ func (h *Hub) ServeAgent(nodeID string, conn *websocket.Conn, remoteIP string) {
 		log.Printf("[tunnel] node %s disconnected", nodeID)
 	}
 	h.mu.Unlock()
+}
+
+// Close drains all agent handlers, including replaced sessions. HTTP server
+// shutdown leaves upgraded WebSocket connections to the application.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	h.closed = true
+	for _, sess := range h.sessions {
+		sess.Close()
+	}
+	h.mu.Unlock()
+	h.sessionWG.Wait()
 }
 
 func (h *Hub) Disconnect(nodeID string) {
