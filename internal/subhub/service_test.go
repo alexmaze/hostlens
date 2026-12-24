@@ -256,3 +256,14 @@ func TestOnlyManualUpdatesContactProvider(t *testing.T) {
 		t.Fatal("manual update must fetch exactly once", err)
 	}
 }
+
+func TestRealityDefaultsBeforeDeduplication(t *testing.T) {
+	implicit, enabled, disabled, plain := parseLink(testLink), parseLink(testLink), parseLink(testLink), parseLink(testLink)
+	enabled["reality-opts"].(proxy)["support-x25519mlkem768"] = true
+	disabled["reality-opts"].(proxy)["support-x25519mlkem768"] = false
+	delete(plain, "reality-opts")
+	nodes := aggregate([]source{{SourceInfo: SourceInfo{Enabled: true}, Nodes: []proxy{implicit, enabled, disabled, plain}}}, nil)
+	if len(nodes) != 3 || nodes[0]["reality-opts"].(proxy)["support-x25519mlkem768"] != true || nodes[1]["reality-opts"].(proxy)["support-x25519mlkem768"] != false || nodes[2]["reality-opts"] != nil {
+		t.Fatal("expected a single enabled node, explicit opt-out and unchanged TLS node")
+	}
+}

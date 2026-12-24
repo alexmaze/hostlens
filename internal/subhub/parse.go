@@ -232,6 +232,15 @@ func aggregate(sources []source, ids []string) []proxy {
 		}
 		for _, p := range s.Nodes {
 			item := maps.Clone(p)
+			// Apply Mihomo defaults before deduplication, including for nodes
+			// already in the encrypted store. Nested options are shared.
+			if opts, ok := p["reality-opts"].(proxy); ok && opts != nil && field(p, "type") == "vless" {
+				if _, set := opts["support-x25519mlkem768"]; !set {
+					opts = maps.Clone(opts)
+					opts["support-x25519mlkem768"] = true
+					item["reality-opts"] = opts
+				}
+			}
 			delete(item, "name")
 			raw, _ := json.Marshal(item)
 			key := sha256.Sum256(raw)
