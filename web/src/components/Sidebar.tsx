@@ -8,6 +8,7 @@ import {
   HardDrive,
   LayoutGrid,
   Radar,
+  Network,
   Server,
   X,
 } from 'lucide-react'
@@ -74,6 +75,7 @@ export function Sidebar({
     { id: 'overview', label: '服务全景', icon: LayoutGrid, badge: String(counts.projects) },
     { id: 'domains', label: '域名与反代', icon: Globe, badge: String(counts.domains) },
     { id: 'dns', label: '云解析 DNS', icon: Cloud },
+    { id: 'subhub', label: '代理订阅', icon: Network },
     {
       id: 'containers',
       label: '全部容器',

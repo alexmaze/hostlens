@@ -28,6 +28,7 @@ import (
 	"hostlens/internal/filemgr"
 	"hostlens/internal/meta"
 	"hostlens/internal/node"
+	"hostlens/internal/subhub"
 	"hostlens/internal/terminal"
 	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
@@ -61,6 +62,7 @@ type Server struct {
 	transfers           *transferBroker
 	term                *terminal.Manager
 	dns                 *dns.Service
+	subhub              *subhub.Service
 
 	localSnapMu    sync.RWMutex
 	localSnapCache collector.Snapshot
@@ -112,6 +114,11 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 
 	wdCtx, wdCancel := context.WithCancel(context.Background())
 	s.stopWatchdog = wdCancel
+	if subscriptions, err := subhub.NewWithRelay(cfg.DataDir, s.hub.DialSubscription); err != nil {
+		log.Printf("[server] warning: init subhub failed: %v", err)
+	} else {
+		s.subhub = subscriptions
+	}
 	go s.runViewerWatchdog(wdCtx, 15*time.Second)
 
 	if cfg.LocalNode.IsEnabled() {
@@ -330,6 +337,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Cloud DNS management endpoints
 	s.registerDNSRoutes(mux)
+	s.registerSubhubRoutes(mux)
 
 	// Legacy single-node routes (default to local node)
 	mux.HandleFunc("GET /api/host", s.handleLegacyHost)

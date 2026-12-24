@@ -435,6 +435,7 @@ export type NavTab =
   | 'overview'
   | 'domains'
   | 'dns'
+  | 'subhub'
   | 'containers'
   | 'host'
   | 'cron'

@@ -25,6 +25,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   overview: '服务全景',
   domains: '域名与反代',
   dns: '云解析 DNS',
+  subhub: '代理订阅',
   containers: '全部容器',
   host: '宿主机服务与端口',
   cron: '定时任务',

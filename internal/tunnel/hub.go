@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -263,12 +264,13 @@ func (h *Hub) StreamContainerLogs(ctx context.Context, nodeID, containerID, tail
 }
 
 type AgentSession struct {
-	nodeID           string
-	conn             *websocket.Conn
-	remoteIP         string
-	hub              *Hub
-	supportsAdaptive atomic.Bool
-	supportsTerminal atomic.Bool
+	nodeID               string
+	conn                 *websocket.Conn
+	remoteIP             string
+	hub                  *Hub
+	supportsAdaptive     atomic.Bool
+	supportsTerminal     atomic.Bool
+	supportsSubscription atomic.Bool
 
 	writeMu sync.Mutex
 	done    chan struct{}
@@ -381,6 +383,8 @@ func (s *AgentSession) run() {
 					switch cap {
 					case CapAdaptiveReport:
 						s.supportsAdaptive.Store(true)
+					case CapSubscription:
+						s.supportsSubscription.Store(true)
 					case CapTerminal:
 						s.supportsTerminal.Store(true)
 					}
@@ -436,6 +440,17 @@ func (s *AgentSession) run() {
 			ch, ok := s.streams[env.ID]
 			s.streamMu.Unlock()
 			if ok {
+				if strings.HasPrefix(env.ID, "sub-") {
+					// A TLS stream cannot tolerate dropped frames. Terminate only
+					// this stream on backpressure, leaving the control loop live.
+					select {
+					case ch <- env:
+					default:
+						s.removeStream(env.ID)
+						close(ch)
+					}
+					continue
+				}
 				select {
 				case ch <- env:
 				default:

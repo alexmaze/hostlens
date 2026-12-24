@@ -57,6 +57,11 @@ func LoadSecretBox(explicit string, dnsDir string) (*SecretBox, error) {
 		return NewSecretBox(k)
 	}
 
+	return LoadFileSecretBox(dnsDir)
+}
+
+// LoadFileSecretBox uses a directory-specific key independent of DNS settings.
+func LoadFileSecretBox(dnsDir string) (*SecretBox, error) {
 	keyPath := filepath.Join(dnsDir, "master.key")
 	if data, err := os.ReadFile(keyPath); err == nil {
 		k, perr := parseMasterKey(string(data))
@@ -119,6 +124,9 @@ func (b *SecretBox) Decrypt(s SealedSecret, aad string) (string, error) {
 	iv, err := base64.StdEncoding.DecodeString(s.IV)
 	if err != nil {
 		return "", err
+	}
+	if len(iv) != gcm.NonceSize() {
+		return "", errors.New("无效的加密数据")
 	}
 	cipherBytes, err := base64.StdEncoding.DecodeString(s.Cipher)
 	if err != nil {

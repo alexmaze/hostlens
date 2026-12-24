@@ -1,0 +1,154 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"hostlens/internal/subhub"
+	"hostlens/internal/tunnel"
+)
+
+func (s *Server) registerSubhubRoutes(mux *http.ServeMux) {
+	// Management stays behind the normal Web session and CSRF checks.
+	for _, pattern := range []string{
+		"GET /api/subhub",
+		"POST /api/subhub/sources", "PUT /api/subhub/sources/{id}", "DELETE /api/subhub/sources/{id}",
+		"POST /api/subhub/sources/{id}/refresh",
+		"POST /api/subhub/devices", "PUT /api/subhub/devices/{id}", "DELETE /api/subhub/devices/{id}",
+		"POST /api/subhub/devices/{id}/link", "POST /api/subhub/devices/{id}/rotate",
+		"POST /api/subhub/xray/{id}",
+	} {
+		mux.HandleFunc(pattern, s.handleSubhub)
+	}
+	mux.HandleFunc("GET /sub/{key}", s.downloadProfile)
+	mux.HandleFunc("/sub/", http.NotFound)
+}
+
+func (s *Server) downloadProfile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if s.subhub == nil {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := s.subhub.Download(r.PathValue("key"))
+	if errors.Is(err, subhub.ErrMissing) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="HostLens.yaml"`)
+	w.Write(b)
+}
+
+func (s *Server) handleSubhub(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.subhub == nil {
+		writeJSON(w, 503, map[string]string{"error": "订阅存储未初始化，请检查数据目录和密钥"})
+		return
+	}
+	id := r.PathValue("id")
+	var result any = map[string]bool{"ok": true}
+	var err error
+	decode := func(v any) bool {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20)).Decode(v) != nil {
+			writeJSON(w, 400, map[string]string{"error": "请求格式无效或内容过大"})
+			return false
+		}
+		return true
+	}
+	switch r.Pattern {
+	case "GET /api/subhub":
+		result = s.subhub.View()
+	case "POST /api/subhub/sources", "PUT /api/subhub/sources/{id}":
+		var in subhub.SourceInput
+		if !decode(&in) {
+			return
+		}
+		if in.NodeID != "" {
+			if _, ok := s.nodes.Get(in.NodeID); !ok {
+				err = errors.New("关联服务器不存在")
+				break
+			}
+		}
+		err = s.subhub.SaveSource(r.Context(), id, in)
+	case "DELETE /api/subhub/sources/{id}":
+		err = s.subhub.Remove(id, false)
+	case "POST /api/subhub/sources/{id}/refresh":
+		err = s.subhub.Refresh(r.Context(), id)
+	case "POST /api/subhub/devices", "PUT /api/subhub/devices/{id}":
+		var in subhub.DeviceInfo
+		if !decode(&in) {
+			return
+		}
+		in.ID = id
+		id, err = s.subhub.SaveDevice(in)
+		result = map[string]string{"id": id}
+	case "DELETE /api/subhub/devices/{id}":
+		err = s.subhub.Remove(id, true)
+	case "POST /api/subhub/devices/{id}/link", "POST /api/subhub/devices/{id}/rotate":
+		var path string
+		path, err = s.subhub.Link(id, r.Pattern == "POST /api/subhub/devices/{id}/rotate")
+		result = map[string]string{"path": path}
+	case "POST /api/subhub/xray/{id}":
+		var in tunnel.XrayRequest
+		if !decode(&in) {
+			return
+		}
+		if !in.Valid() {
+			err = errors.New("操作不支持或尚未确认")
+			break
+		}
+		result, err = s.manageXray(r.Context(), id, in)
+		if in.Action != "status" {
+			if sess, ok := sessionFromContext(r.Context()); ok {
+				outcome := "ok"
+				if err != nil {
+					outcome = "failed"
+				}
+				s.auth.RecordAudit("xray_"+in.Action, sess.Username, s.clientIP(r), r.UserAgent(), id+" "+outcome)
+			}
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		status := 400
+		if errors.Is(err, subhub.ErrMissing) {
+			status = 404
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (s *Server) manageXray(ctx context.Context, id string, in tunnel.XrayRequest) (tunnel.XrayStatus, error) {
+	var status tunnel.XrayStatus
+	node, ok := s.nodes.GetView(id)
+	if !ok {
+		return status, subhub.ErrMissing
+	}
+	if node.IsLocal {
+		return tunnel.ControlXray(ctx, in)
+	}
+	if !node.Online {
+		return status, errors.New("服务器离线")
+	}
+	if !slices.Contains(node.Capabilities, tunnel.CapXray) {
+		return status, errors.New("请先在服务器总览中升级该节点的 Agent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	err := s.hub.Request(ctx, id, tunnel.MethodXray, in, &status)
+	return status, err
+}

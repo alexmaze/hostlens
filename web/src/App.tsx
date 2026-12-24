@@ -3,6 +3,7 @@ import { api, setUnauthorizedHandler } from './api'
 import { AuthGate } from './components/AuthGate'
 import { ContainersPage } from './components/ContainersPage'
 import { CronPage } from './components/CronPage'
+import { SubHubPage } from './components/SubHubPage'
 import { DnsPage } from './components/dns/DnsPage'
 import { DomainsPage } from './components/DomainsPage'
 import { FilesPage } from './components/FilesPage'
@@ -420,6 +421,11 @@ export default function App() {
                   setActiveTab('dns')
                 }}
               />
+            )}
+            {activeTab === 'subhub' && (
+              <SubHubPage nodes={nodes} search={search} refreshTick={refreshTick}
+                onFiles={handleOpenFiles} onNodes={() => setActiveTab('nodes')}
+                onTerminal={(n) => handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })} />
             )}
             {activeTab === 'dns' && (
               <DnsPage

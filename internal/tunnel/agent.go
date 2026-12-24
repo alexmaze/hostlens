@@ -19,6 +19,7 @@ import (
 	"hostlens/internal/collector"
 	"hostlens/internal/config"
 	"hostlens/internal/filemgr"
+	"hostlens/internal/subhub"
 	"hostlens/internal/terminal"
 	"hostlens/internal/version"
 )
@@ -154,10 +155,15 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 
 	// Send initial hello
 	hostname, _ := os.Hostname()
+	caps := []string{CapSelfUpgrade, CapHostLensConfig, CapFileManager, CapAdaptiveReport, CapTerminal, CapXray}
+	secure := !a.cfg.Agent.InsecureSkipVerify && verifiedTunnel(conn.NetConn())
+	if secure {
+		caps = append(caps, CapSubscription)
+	}
 	helloRaw, _ := json.Marshal(HelloPayload{
 		Version:      version.Version,
 		BinarySHA256: a.binarySHA256,
-		Capabilities: []string{CapSelfUpgrade, CapHostLensConfig, CapFileManager, CapAdaptiveReport, CapTerminal},
+		Capabilities: caps,
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Hostname:     hostname,
@@ -286,8 +292,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 
 	// Track active streams so Hub can cancel them or send bidirectional data
 	type activeStream struct {
-		cancel context.CancelFunc
-		inCh   chan Envelope
+		cancel   context.CancelFunc
+		inCh     chan Envelope
+		reliable bool
 	}
 	var streamMu sync.Mutex
 	activeStreams := make(map[string]*activeStream)
@@ -332,7 +339,7 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 			sctx, scancel := context.WithCancel(sessCtx)
 			inCh := make(chan Envelope, 128)
 			streamMu.Lock()
-			activeStreams[env.ID] = &activeStream{cancel: scancel, inCh: inCh}
+			activeStreams[env.ID] = &activeStream{cancel: scancel, inCh: inCh, reliable: env.Method == methodSubscription}
 			streamMu.Unlock()
 			go func(e Envelope) {
 				defer func() {
@@ -341,6 +348,14 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 					delete(activeStreams, e.ID)
 					streamMu.Unlock()
 				}()
+				if e.Method == methodSubscription {
+					if !secure {
+						_ = send(Envelope{Type: TypeStreamClose, ID: e.ID})
+						return
+					}
+					serveSubscription(sctx, e, inCh, send, subhub.DialPublic)
+					return
+				}
 				a.handleStreamOpen(sctx, e, inCh, send)
 			}(env)
 		case TypeStreamData:
@@ -351,6 +366,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 				select {
 				case st.inCh <- env:
 				default:
+					if st.reliable {
+						st.cancel()
+					}
 				}
 			}
 		case TypeStreamClose:
@@ -380,6 +398,18 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 	}
 
 	switch env.Method {
+	case MethodXray:
+		var req XrayRequest
+		if json.Unmarshal(env.Payload, &req) != nil || !req.Valid() {
+			reply(nil, 400, "无效的 Xray 操作")
+			return
+		}
+		res, err := ControlXray(ctx, req)
+		if err != nil {
+			reply(nil, 502, err.Error())
+			return
+		}
+		reply(res, 200, "")
 	case MethodHostInfo:
 		info := a.host.Collect(ctx)
 		reply(info, 200, "")

@@ -16,6 +16,19 @@ hostlens.example.com {
         }
     }
 
+    # HostLens 设备订阅只允许读请求，设备令牌由 Hub 校验
+    @device_subscription {
+        method GET HEAD
+        path_regexp device_subscription "^/sub/[A-Za-z0-9_-]{43}$"
+    }
+    handle @device_subscription {
+        reverse_proxy 127.0.0.1:3083 {
+            header_up -Authorization
+            header_up -Cookie
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
     handle {
         # 如需额外叠加 Caddy basic_auth，可取消下方注释并替换 bcrypt 哈希：
         # basic_auth {
