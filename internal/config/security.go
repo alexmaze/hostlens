@@ -123,6 +123,8 @@ type Permissions struct {
 	ConfigWrite       bool `yaml:"config_write"`
 	SelfUpgrade       bool `yaml:"self_upgrade"`
 	XrayControl       bool `yaml:"xray_control"`
+	XrayManage        bool `yaml:"xray_manage"`
+	XrayFirewall      bool `yaml:"xray_firewall"`
 	SubscriptionRelay bool `yaml:"subscription_relay"`
 }
 type Policy struct {
@@ -163,7 +165,7 @@ func (c *Config) LoadPolicy() (Policy, error) {
 }
 
 func (c *Config) CheckRoots(roots []string) error {
-	protected := []string{"/etc/hostlens", "/proc", "/sys", "/dev", "/run", "/usr/local/sbin/hostlens-verify", "/etc/systemd/system/hostlens-agent.service", "/etc/systemd/system/hostlens.service"}
+	protected := []string{"/etc/hostlens", "/var/lib/hostlens-xray", "/etc/systemd/system/xray.service", "/proc", "/sys", "/dev", "/run", "/usr/local/sbin/hostlens-verify", "/etc/systemd/system/hostlens-agent.service", "/etc/systemd/system/hostlens.service"}
 	if c.FilePath != "" {
 		protected = append(protected, filepath.Dir(c.FilePath))
 	}

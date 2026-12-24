@@ -22,6 +22,7 @@ import (
 	"hostlens/internal/subhub"
 	"hostlens/internal/terminal"
 	"hostlens/internal/version"
+	"hostlens/internal/xray"
 )
 
 type Agent struct {
@@ -29,6 +30,7 @@ type Agent struct {
 	permissions config.Permissions
 	policyErr   error
 	rotation    sync.Mutex
+	xray        *xray.Manager
 	docker      *collector.DockerCollector
 	host        *collector.HostCollector
 	aggregator  *collector.Aggregator
@@ -50,7 +52,7 @@ func NewAgent(cfg *config.Config) *Agent {
 		log.Printf("[agent] warning: compute self binary sha256: %v", err)
 	}
 	policy, policyErr := cfg.LoadPolicy()
-	return &Agent{permissions: policy.Permissions, policyErr: policyErr,
+	return &Agent{xray: xray.New(fetchXray(cfg), &xray.Catalog{}, policy.Permissions.XrayFirewall), permissions: policy.Permissions, policyErr: policyErr,
 		cfg:          cfg,
 		docker:       docker,
 		host:         collector.NewHostCollector(cfg.PublicIPURL),
@@ -468,11 +470,30 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 			return
 		}
 		reply(digest, 200, "")
+	case xray.Method:
+		var req xray.Request
+		if json.Unmarshal(env.Payload, &req) != nil {
+			reply(nil, 400, "请求无效")
+			return
+		}
+		result, err := a.xray.Execute(ctx, req)
+		if err != nil {
+			reply(nil, 400, err.Error())
+			return
+		}
+		reply(result, 200, "")
 	case MethodXray:
 		var req XrayRequest
 		if json.Unmarshal(env.Payload, &req) != nil || !req.Valid() {
 			reply(nil, 400, "无效的 Xray 操作")
 			return
+		}
+		if req.Action != "status" {
+			if !a.xray.LockControl() {
+				reply(nil, 409, "Xray 任务执行中")
+				return
+			}
+			defer a.xray.UnlockControl()
 		}
 		res, err := ControlXray(ctx, req)
 		if err != nil {

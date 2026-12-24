@@ -39,3 +39,20 @@ jobs:
 
       - name: Run Go tests
         run: ./scripts/ci-go-test.sh -race
+
+      - name: Verify generated subscriptions with Xray and Mihomo
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab=$(mktemp -d)
+          (
+            cd "$lab"
+            curl -fsSL --retry 3 --max-time 90 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip
+            curl -fsSL --retry 3 --max-time 90 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-v1-v1.19.36.gz
+            echo '70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  xray.zip' | sha256sum -c -
+            echo '5777e4707c64d3b49767509e052783345353d676df04652c50ac4795526f2f0d  mihomo.gz' | sha256sum -c -
+            python3 -c 'import zipfile; zipfile.ZipFile("xray.zip").extract("xray")'
+            gzip -dc mihomo.gz > mihomo
+            chmod 700 xray mihomo
+          )
+          HOSTLENS_TEST_XRAY="$lab/xray" HOSTLENS_TEST_MIHOMO="$lab/mihomo" go test -count=1 -run '^TestLoopbackReality$' ./internal/xray

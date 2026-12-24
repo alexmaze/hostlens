@@ -24,6 +24,7 @@ func (s *Server) registerSubhubRoutes(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc(pattern, s.handleSubhub)
 	}
+	s.registerXray(mux)
 	mux.HandleFunc("GET /sub/{key}", s.downloadProfile)
 	mux.HandleFunc("/sub/", http.NotFound)
 }
@@ -142,6 +143,12 @@ func (s *Server) manageXray(ctx context.Context, id string, in tunnel.XrayReques
 		return status, subhub.ErrMissing
 	}
 	if node.IsLocal {
+		if in.Action != "status" && s.xr != nil {
+			if !s.xr.LockControl() {
+				return status, errors.New("Xray 任务执行中")
+			}
+			defer s.xr.UnlockControl()
+		}
 		return tunnel.ControlXray(ctx, in)
 	}
 	if !node.Online {

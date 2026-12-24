@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,12 +30,15 @@ type SourceInfo struct {
 	Updated     int64  `json:"updated"`
 	Error       string `json:"error,omitempty"`
 	Skipped     int    `json:"skipped"`
+	Managed     bool   `json:"managed,omitempty"`
+	Removed     bool   `json:"removed,omitempty"`
 }
 type source struct {
 	SourceInfo
 	URL      string
 	Nodes    []proxy
 	Revision uint64
+	Instance string
 }
 type DeviceInfo struct {
 	ID       string   `json:"id"`
@@ -47,6 +51,7 @@ type device struct {
 	Token string
 }
 type state struct {
+	Tasks   map[string]ManagedTask
 	Sources []source
 	Devices []device
 }
@@ -104,7 +109,7 @@ func NewWithRelay(dataDir string, relay RelayDial) (*Service, error) {
 func (s *Service) change(fn func(*state) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := state{slices.Clone(s.data.Sources), slices.Clone(s.data.Devices)}
+	next := state{Sources: slices.Clone(s.data.Sources), Devices: slices.Clone(s.data.Devices), Tasks: maps.Clone(s.data.Tasks)}
 	if err := fn(&next); err != nil {
 		return err
 	}
@@ -170,7 +175,7 @@ func (s *Service) View() View {
 	defer s.mu.RUnlock()
 	v := View{Sources: []SourceView{}, Devices: []DeviceView{}, Count: len(aggregate(s.data.Sources, nil))}
 	for _, src := range s.data.Sources {
-		sv := SourceView{SourceInfo: src.SourceInfo}
+		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}}
 		for _, p := range src.Nodes {
 			sv.Nodes = append(sv.Nodes, ProxyInfo{field(p, "name"), field(p, "type")})
 		}
@@ -226,6 +231,9 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 		if err != nil {
 			return err
 		}
+		if old.Managed && (old.Removed || in.Content != "" || in.FetchNodeID != nil || old.Name != in.Name || old.NodeID != in.NodeID) {
+			return errors.New("托管来源仅可在 Xray 服务中修改")
+		}
 		src = old
 	}
 	src.Name, src.NodeID, src.Enabled = in.Name, in.NodeID, in.Enabled
@@ -272,12 +280,20 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 	}
 	stage = "validate_or_save"
 	return s.change(func(st *state) error {
+		for _, pending := range st.Tasks {
+			if pending.Name == src.Name && !src.Managed {
+				return errors.New("Xray 任务正在使用此来源名称")
+			}
+		}
 		index := -1
 		for i, v := range st.Sources {
 			if v.ID != id && v.Name == src.Name {
 				return errors.New("来源名称已存在")
 			}
 			if v.ID == id {
+				if v.Managed && (v.Removed || v.Revision != src.Revision) {
+					return errors.New("托管来源仅可在 Xray 服务中修改")
+				}
 				index = i
 				if reload && v.Revision+1 != src.Revision {
 					return errors.New("来源已更新，请刷新后重试")
@@ -367,6 +383,9 @@ func (s *Service) Remove(id string, isDevice bool) error {
 			}
 			for i, v := range st.Sources {
 				if v.ID == id {
+					if v.Managed && !v.Removed {
+						return errors.New("请先卸载托管 Xray")
+					}
 					st.Sources = slices.Delete(st.Sources, i, i+1)
 					return nil
 				}

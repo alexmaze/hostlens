@@ -8,6 +8,7 @@ import (
 	"errors"
 	"hostlens/internal/config"
 	"hostlens/internal/terminal"
+	"hostlens/internal/xray"
 	"os"
 )
 
@@ -60,6 +61,9 @@ func (a *Agent) capabilities() []string {
 	}
 	add(p.Monitoring || p.XrayControl, CapXray)
 	add(p.XrayControl, "xray_control")
+	caps = append(caps, "xray_policy_v1")
+	add(p.XrayManage, xray.Capability)
+	add(p.XrayManage && p.XrayFirewall, "xray_firewall")
 	add(p.FileRead, CapFileManager)
 	add(p.FileWrite, "file_write")
 	add(p.SelfUpgrade, CapSelfUpgrade)
@@ -94,6 +98,8 @@ func (a *Agent) allows(e Envelope) bool {
 		return p.ContainerLogs
 	case methodSubscription:
 		return p.SubscriptionRelay
+	case xray.Method:
+		return p.XrayManage
 	case MethodXray:
 		var req XrayRequest
 		return json.Unmarshal(e.Payload, &req) == nil && ((req.Action == "status" && p.Monitoring) || p.XrayControl)

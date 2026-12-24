@@ -21,6 +21,9 @@ var restricted = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16"),
 }
 
+// PublicIP checks whether an address is suitable for a public network target.
+func PublicIP(ip netip.Addr) bool { return allowed(ip) }
+
 func allowed(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() {

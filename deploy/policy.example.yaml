@@ -10,6 +10,8 @@ permissions:
   config_write: false
   self_upgrade: false
   xray_control: false
+  xray_manage: false
+  xray_firewall: false
   subscription_relay: false
 allowed_roots:
   - /srv

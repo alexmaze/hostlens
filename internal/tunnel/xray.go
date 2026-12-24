@@ -3,9 +3,13 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os/exec"
 	"strings"
 	"time"
+
+	"hostlens/internal/config"
+	"hostlens/internal/xray"
 )
 
 const CapXray = "xray_systemd"
@@ -74,4 +78,34 @@ func controlXray(r XrayRequest, run func(...string) ([]byte, error)) (XrayStatus
 		return status, errors.New("未读取到 Xray 状态")
 	}
 	return status, nil
+}
+
+func fetchXray(cfg *config.Config) xray.Fetch {
+	return func(ctx context.Context, r xray.Release) ([]byte, error) {
+		client, e := cfg.Agent.Client()
+		if e != nil {
+			return nil, e
+		}
+		client.Timeout = 3 * time.Minute
+		token, e := cfg.AgentToken()
+		if e != nil {
+			return nil, e
+		}
+		u, e := config.SecureURL(cfg.Agent.HubURL, true)
+		if e != nil {
+			return nil, e
+		}
+		u.Scheme = "https"
+		u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/api/agent/connect") + "/api/agent/xray/" + r.Arch + "/" + r.Version
+		req, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+		if e != nil {
+			return nil, e
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, e := client.Do(req)
+		if e != nil {
+			return nil, errors.New("从 Hub 获取 Xray 安装包失败")
+		}
+		return xray.ReadPackage(resp, r)
+	}
 }

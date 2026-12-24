@@ -32,6 +32,7 @@ import (
 	"hostlens/internal/terminal"
 	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
+	"hostlens/internal/xray"
 )
 
 var wsUpgrader = websocket.Upgrader{
@@ -65,6 +66,11 @@ type Server struct {
 	term                *terminal.Manager
 	dns                 *dns.Service
 	subhub              *subhub.Service
+	xr                  *xray.Manager
+	xrCatalog           xray.Catalog
+	xrFetch             xray.Fetch
+	xrSync              sync.Mutex
+	xrPolicy            config.Permissions
 
 	localSnapMu    sync.RWMutex
 	localSnapCache collector.Snapshot
@@ -122,6 +128,12 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		log.Printf("[server] warning: init subhub failed: %v", err)
 	} else {
 		s.subhub = subscriptions
+		s.xrFetch = xray.Cache(filepath.Join(cfg.DataDir, "xray-cache"))
+		if policy, e := cfg.LoadPolicy(); e == nil {
+			s.xrPolicy = policy.Permissions
+		}
+		s.xr = xray.New(s.xrFetch, &s.xrCatalog, s.xrPolicy.XrayFirewall)
+		s.workers.Go(func() { s.watchXray(wdCtx) })
 	}
 	s.workers.Go(func() { s.runViewerWatchdog(wdCtx, 15*time.Second) })
 
