@@ -63,7 +63,7 @@ type Props = {
   onBind: (id: string) => void
   onFiles: (id: string, path: string) => void
   onTerminal: (n: NodeView) => void
-  onNodes: () => void
+  onPolicy: (node: NodeView) => void
 }
 type Pane = '部署' | '配置' | '凭据' | '分享' | '日志' | '版本' | '卸载'
 const route = (id: string) => 'xray/' + encodeURIComponent(id)
@@ -80,7 +80,7 @@ const status = (n: NodeView, i?: Info) => {
   return i.active === 'active' ? '运行中' : i.active === 'inactive' ? '已停止' : '异常'
 }
 export function XrayPanel(props: Props) {
-  const { nodes, view, refreshTick, reload, onFiles, onTerminal, onBind, onNodes } = props
+  const { nodes, view, refreshTick, reload, onFiles, onTerminal, onBind, onPolicy } = props
   const [infos, setInfos] = useState<Record<string, Info>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [legacy, setLegacy] = useState<Record<string, string>>({})
@@ -339,15 +339,11 @@ export function XrayPanel(props: Props) {
             )}
             {state === '未授权' && (
               <div className={muted}>
-                {n.capabilities?.includes('xray_policy_v1') || n.is_local
-                  ? '在配置目录的 policy.yaml 中启用 permissions.xray_manage 并重启 HostLens。'
-                  : '请升级 Agent 后在本机授权管理。'}{' '}
-                {!n.is_local && (
-                  <button className={subtle} onClick={onNodes}>
-                    服务器总览
-                    <ArrowRight size={13} />
-                  </button>
-                )}
+                请在目标机授权 Xray 管理。
+                <button className={subtle} onClick={() => onPolicy(n)}>
+                  权限策略
+                  <ArrowRight size={13} />
+                </button>
               </div>
             )}
             {task?.id && (

@@ -18,19 +18,8 @@ import {
   X,
 } from 'lucide-react'
 import { formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
+import { navigation } from '../navigation'
 import type { NavTab, NodeView } from '../types'
-
-const TAB_TITLES: Record<NavTab, string> = {
-  nodes: '服务器总览',
-  overview: '服务全景',
-  domains: '域名与反代',
-  dns: '云解析 DNS',
-  subhub: '代理订阅',
-  containers: '全部容器',
-  host: '宿主机服务与端口',
-  cron: '定时任务',
-  files: '文件管理',
-}
 
 interface TopBarProps {
   activeTab: NavTab
@@ -326,10 +315,12 @@ export function TopBar({
           </button>
           <div className="min-w-0 leading-tight">
             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-              {TAB_TITLES[activeTab]}
+              {navigation[activeTab].label}
             </div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1">
-              {selectedNode ? (
+              {navigation[activeTab].scope === 'global' ? (
+                <span>全局管理</span>
+              ) : selectedNode ? (
                 <>
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${

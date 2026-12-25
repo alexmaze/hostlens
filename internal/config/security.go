@@ -113,55 +113,24 @@ func WritePrivate(path string, b []byte) error {
 }
 
 type Permissions struct {
-	Monitoring        bool `yaml:"monitoring"`
-	ContainerLogs     bool `yaml:"container_logs"`
-	FileRead          bool `yaml:"file_read"`
-	FileWrite         bool `yaml:"file_write"`
-	HostTerminal      bool `yaml:"host_terminal"`
-	DockerTerminal    bool `yaml:"docker_terminal"`
-	ConfigRead        bool `yaml:"config_read"`
-	ConfigWrite       bool `yaml:"config_write"`
-	SelfUpgrade       bool `yaml:"self_upgrade"`
-	XrayControl       bool `yaml:"xray_control"`
-	XrayManage        bool `yaml:"xray_manage"`
-	XrayFirewall      bool `yaml:"xray_firewall"`
-	SubscriptionRelay bool `yaml:"subscription_relay"`
+	Monitoring        bool `yaml:"monitoring" json:"monitoring"`
+	ContainerLogs     bool `yaml:"container_logs" json:"container_logs"`
+	FileRead          bool `yaml:"file_read" json:"file_read"`
+	FileWrite         bool `yaml:"file_write" json:"file_write"`
+	HostTerminal      bool `yaml:"host_terminal" json:"host_terminal"`
+	DockerTerminal    bool `yaml:"docker_terminal" json:"docker_terminal"`
+	ConfigRead        bool `yaml:"config_read" json:"config_read"`
+	ConfigWrite       bool `yaml:"config_write" json:"config_write"`
+	SelfUpgrade       bool `yaml:"self_upgrade" json:"self_upgrade"`
+	XrayControl       bool `yaml:"xray_control" json:"xray_control"`
+	XrayManage        bool `yaml:"xray_manage" json:"xray_manage"`
+	XrayFirewall      bool `yaml:"xray_firewall" json:"xray_firewall"`
+	SubscriptionRelay bool `yaml:"subscription_relay" json:"subscription_relay"`
 }
 type Policy struct {
-	Permissions  Permissions `yaml:"permissions"`
-	AllowedRoots []string    `yaml:"allowed_roots"`
-}
-
-func (c *Config) LoadPolicy() (Policy, error) {
-	p := Policy{Permissions: Permissions{Monitoring: true, ContainerLogs: true}}
-	if c.FilePath == "" {
-		return p, nil
-	}
-	path := c.LocalFile("policy.yaml")
-	st, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return p, nil
-	}
-	if err != nil {
-		return p, err
-	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 {
-		return p, errors.New("不安全的 policy.yaml 权限")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return p, err
-	}
-	defer f.Close()
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-	if err = dec.Decode(&p); err != nil {
-		return p, err
-	}
-	if (p.Permissions.FileRead || p.Permissions.FileWrite) && len(p.AllowedRoots) == 0 {
-		return p, errors.New("策略启用文件操作时必须明确 allowed_roots")
-	}
-	return p, c.CheckRoots(p.AllowedRoots)
+	AllowWebEdit bool        `yaml:"allow_web_edit,omitempty" json:"-"`
+	Permissions  Permissions `yaml:"permissions" json:"permissions"`
+	AllowedRoots []string    `yaml:"allowed_roots" json:"allowed_roots"`
 }
 
 func (c *Config) CheckRoots(roots []string) error {

@@ -458,3 +458,25 @@ export interface TerminalTab extends TerminalOpenRequest {
   title: string
   reconnectSeq: number
 }
+
+export interface NodePolicy {
+  permissions: Record<string, boolean>
+  allowed_roots: string[] | null
+}
+
+export interface NodePolicyView {
+  path: string
+  exists: boolean
+  editable: boolean
+  terminal_enabled: boolean
+  revision: string
+  active_revision: string
+  policy: NodePolicy
+  active: NodePolicy
+}
+
+export interface NodePolicyUpdate {
+  revision: string
+  permissions: Record<string, boolean>
+  allowed_roots?: string[]
+}

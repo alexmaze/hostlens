@@ -13,10 +13,13 @@ import (
 )
 
 const (
-	CapSecure    = "verified_tls_v1"
-	CapSigned    = "signed_upgrade_v1"
-	CapRotate    = "rotate_v1"
-	MethodRotate = "credential.prepare"
+	CapPolicy       = "policy_v1"
+	MethodPolicyGet = "hostlens.policy.get"
+	MethodPolicyPut = "hostlens.policy.put"
+	CapSecure       = "verified_tls_v1"
+	CapSigned       = "signed_upgrade_v1"
+	CapRotate       = "rotate_v1"
+	MethodRotate    = "credential.prepare"
 )
 
 func NewCredential() (string, string) {
@@ -52,7 +55,7 @@ func (a *Agent) capabilities() []string {
 	p := a.permissions
 	caps := []string{CapAdaptiveReport, CapSecure, CapSigned}
 	if a.cfg.FilePath != "" {
-		caps = append(caps, CapRotate)
+		caps = append(caps, CapRotate, CapPolicy)
 	}
 	add := func(allowed bool, name string) {
 		if allowed {
@@ -80,7 +83,9 @@ func (a *Agent) capabilities() []string {
 func (a *Agent) allows(e Envelope) bool {
 	p := a.permissions
 	switch e.Method {
-	case MethodRotate:
+	case MethodPolicyPut:
+		return a.cfg.FilePath != "" && a.policy.Active().AllowWebEdit
+	case MethodPolicyGet, MethodRotate:
 		return a.cfg.FilePath != ""
 	case MethodHostInfo, MethodHostServices, MethodHostCron, MethodSnapshotRefresh:
 		return p.Monitoring

@@ -71,6 +71,7 @@ type Server struct {
 	xrFetch             xray.Fetch
 	xrSync              sync.Mutex
 	xrPolicy            config.Permissions
+	policy              *config.PolicyManager
 
 	localSnapMu    sync.RWMutex
 	localSnapCache collector.Snapshot
@@ -93,7 +94,13 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 	if err != nil {
 		log.Printf("[server] warning: init auth store failed: %v", err)
 	}
+	policy, policyErr := config.NewPolicyManager(cfg, true)
+	if policyErr != nil {
+		log.Printf("[server] 无法加载 policy.yaml，已禁用 Xray 管理: %v", policyErr)
+	}
 	s := &Server{
+		policy:              policy,
+		xrPolicy:            policy.Active().Permissions,
 		cfg:                 cfg,
 		docker:              docker,
 		host:                collector.NewHostCollector(cfg.PublicIPURL),
@@ -129,9 +136,6 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 	} else {
 		s.subhub = subscriptions
 		s.xrFetch = xray.Cache(filepath.Join(cfg.DataDir, "xray-cache"))
-		if policy, e := cfg.LoadPolicy(); e == nil {
-			s.xrPolicy = policy.Permissions
-		}
 		s.xr = xray.New(s.xrFetch, &s.xrCatalog, s.xrPolicy.XrayFirewall)
 		s.workers.Go(func() { s.watchXray(wdCtx) })
 	}
@@ -332,6 +336,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/nodes/{id}/host-services", s.handleNodeHostServices)
 	mux.HandleFunc("GET /api/nodes/{id}/cron", s.handleNodeCron)
 	mux.HandleFunc("GET /api/nodes/{id}/config-file", s.handleNodeConfigFile)
+	mux.HandleFunc("GET /api/nodes/{id}/policy", s.handlePolicy)
+	mux.HandleFunc("PUT /api/nodes/{id}/policy", s.privileged("policy", s.handlePolicy))
 	mux.HandleFunc("GET /api/nodes/{id}/hostlens-config", s.handleGetNodeHostLensConfig)
 	mux.HandleFunc("PUT /api/nodes/{id}/hostlens-config", s.privileged("config", s.handlePutNodeHostLensConfig))
 	mux.HandleFunc("GET /api/nodes/{id}/containers/{cid}/logs", s.handleNodeContainerLogs)

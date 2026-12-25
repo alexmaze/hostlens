@@ -4,7 +4,7 @@ import { ShieldCheck } from 'lucide-react'
 
 const labels: Record<string, string> = {
   credential: '轮换凭据', delete: '删除节点', enrollment: '重发注册码', revoke: '撤销凭据',
-  files: '修改文件', config: '修改配置', create: '创建节点', terminal: '打开终端',
+  files: '修改文件', config: '修改配置', policy: '修改节点权限策略', create: '创建节点', terminal: '打开终端',
   xray: '管理 Xray', upgrade: '升级程序', batch: '批量升级',
 }
 

@@ -64,7 +64,7 @@ type Props = {
   refreshTick: number
   onFiles: (id: string, path: string) => void
   onTerminal: (n: NodeView) => void
-  onNodes: () => void
+  onPolicy: (node: NodeView) => void
 }
 type Dialog =
   | { kind: 'source'; item?: Source; nodeId?: string }
@@ -156,7 +156,7 @@ function SourceFields({ item, nodeId, nodes }: { item?: Source; nodeId?: string;
   )
 }
 
-export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, onNodes }: Props) {
+export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, onPolicy }: Props) {
   const [view, setView] = useState<View>({ sources: [], devices: [], count: 0 })
   const [tab, setTab] = useState<Tab>('sources')
   const [dialog, setDialog] = useState<Dialog>()
@@ -499,7 +499,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
           refreshTick={refreshTick}
           onFiles={onFiles}
           onTerminal={onTerminal}
-          onNodes={onNodes}
+          onPolicy={onPolicy}
           onBind={(nodeId) => open({ kind: 'source', nodeId })}
         />
       )}

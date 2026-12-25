@@ -18,6 +18,8 @@ import type {
   HubReleaseInfo,
   NodesResponse,
   NodeView,
+  NodePolicyView,
+  NodePolicyUpdate,
   ProjectMeta,
   RotateTokenRes,
   Snapshot,
@@ -211,6 +213,14 @@ export const api = {
     fetchJSON<ConfigFileContent>(
       `/api/nodes/${encodeURIComponent(nodeId)}/config-file?path=${encodeURIComponent(path)}`
     ),
+  getNodePolicy: (nodeId: string, signal?: AbortSignal) =>
+    fetchJSON<NodePolicyView>(`/api/nodes/${encodeURIComponent(nodeId)}/policy`, { signal }),
+  updateNodePolicy: (nodeId: string, changes: NodePolicyUpdate) =>
+    fetchJSON<{ revision: string }>(`/api/nodes/${encodeURIComponent(nodeId)}/policy`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(changes),
+    }),
   getNodeHostLensConfig: (nodeId: string) =>
     fetchJSON<HostLensConfigPayload>(
       `/api/nodes/${encodeURIComponent(nodeId)}/hostlens-config`

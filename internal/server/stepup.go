@@ -36,7 +36,7 @@ func (s *stepStore) valid(g grant, consume bool) bool {
 	if !time.Now().Before(s.grants[g]) {
 		return false
 	}
-	if consume && (g.action == "credential" || g.action == "delete" || g.action == "create" || g.action == "batch" || g.action == "revoke" || g.action == "enrollment") {
+	if consume && (g.action == "policy" || g.action == "credential" || g.action == "delete" || g.action == "create" || g.action == "batch" || g.action == "revoke" || g.action == "enrollment") {
 		delete(s.grants, g)
 	}
 	return true
@@ -95,6 +95,7 @@ func (s *Server) requireGrant(w http.ResponseWriter, r *http.Request, action, ta
 type auditWriter struct {
 	http.ResponseWriter
 	status int
+	detail string
 }
 
 func (w *auditWriter) WriteHeader(code int)        { w.status = code; w.ResponseWriter.WriteHeader(code) }
@@ -133,10 +134,10 @@ func (s *Server) privileged(action string, h http.HandlerFunc) http.HandlerFunc 
 			h(w, r)
 			return
 		}
-		out := &auditWriter{w, 200}
+		out := &auditWriter{ResponseWriter: w, status: 200}
 		h(out, r)
 		if sess, ok := sessionFromContext(r.Context()); ok {
-			s.auth.RecordAudit(op, sess.Username, s.clientIP(r), r.UserAgent(), fmt.Sprintf("%s %s HTTP %d", r.Pattern, target, out.status))
+			s.auth.RecordAudit(op, sess.Username, s.clientIP(r), r.UserAgent(), fmt.Sprintf("%s %s HTTP %d", r.Pattern, target, out.status)+out.detail)
 		}
 	}
 }

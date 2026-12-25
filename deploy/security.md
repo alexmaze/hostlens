@@ -42,7 +42,25 @@ Agent 校验 Hub 的 HTTPS 证书，并通过 WSS 上报数据。文件流和程
 1. 先安装可信验证程序和公钥，准备签名发布目录，运行 `sudo ./scripts/install-agent.sh ./dist-bins 0.7.0`。安装器会验证两个架构的签名和摘要，选择对应程序。验证前不要运行来自 Hub 的任何新程序。
 2. 在服务器总览创建节点。执行控制台显示的注册命令，按提示输入 5 分钟内有效的单次注册码。不要将其放入 URL、命令行或工单。使用私有 CA 时，在 enroll 之前加 `-ca-file /etc/hostlens/ca.pem`。该 CA 必须经独立渠道预先核实。
 3. 注册只向 Hub 交付新凭据的摘要。默认路径下会创建并启动 hostlens-agent.service。配置文件与同目录的 agent.token 配套保存，后者权限为 0600。注册响应遗失时先检查 Hub 是否已注册，已注册则紧急撤销并重新注册。未注册可重新签发。不要把 agent.token.enrolling 内容发给他人。
-4. 未配置策略时只开放监控、状态和日志读取。要开放更多权限，在节点本机复制 deploy/policy.example.yaml 至 /etc/hostlens/policy.yaml，按需编辑并设为 0600。开启文件功能必须给出明确的授权目录。运行 `hostlens -config /etc/hostlens/agent.yaml check-config`，然后重启 Agent。Web 端只允许修改 Agent 采集间隔。
+4. 未配置策略时只开放监控、状态和日志读取。要开放更多权限，在节点本机复制 deploy/policy.example.yaml 至 /etc/hostlens/policy.yaml，按需编辑并设为 0600。开启文件功能必须给出明确的授权目录。运行 `hostlens -config /etc/hostlens/agent.yaml check-config`，然后重启 Agent。网页的「HostLens 配置」仍只允许修改 Agent 采集间隔。「权限策略」使用以下独立授权。
+
+## 网页策略授权与回滚
+
+先升级 Hub 和需要管理的 Agent。未升级的 Agent 不支持策略接口，旧版可能因无法识别新字段而拒绝启动。新版本默认允许已登录管理员读取在线节点的策略和授权目录，即使未开启 `config_read`。禁止网页写入是默认设置，`config_write` 不会开放策略保存。
+
+1. 仅在完全信任 Hub 的目标机上，编辑主配置同目录的 `policy.yaml`，在顶层加入 `allow_web_edit: true`。文件不存在时可仅写此行，其他字段沿用默认值。保留已有策略，不要将开关放入 `permissions`。此授权允许 Hub 改变 Agent 全部权限，包括宿主机终端和文件写入。Hub 本机也需要本地授权，仅允许修改 `xray_manage` 和 `xray_firewall`。
+2. 在目标机校验并重启。以下命令使用默认 Agent 路径，Hub 请换用实际二进制、配置路径和 `hostlens` 服务。
+
+   ```sh
+   sudo chmod 0600 /etc/hostlens/policy.yaml
+   sudo /usr/local/bin/hostlens -config /etc/hostlens/agent.yaml check-config
+   # 仅在校验通过后执行
+   sudo systemctl restart hostlens-agent
+   ```
+
+3. 在「服务器总览 → 编辑节点 → 权限策略」确认节点和当前状态。选择空闲时段保存。每次提交需要单独的动态码授权，审计记录权限变化和目录增删数量。文件变化冲突时刷新后重新编辑。重启会中断终端及传输，重启 Hub 会导致全部 Agent 重连。自动重启依赖服务管理器的 `Restart=always` 或等效机制，手动启动的进程需自行重新启动。
+4. 撤销时在目标机移除 `allow_web_edit` 并重启。写入前会重新检查文件。撤销不会关闭已授予的其他权限，需要同时检查并收紧。回退到不认识该字段的旧版本前也要移除该字段。
+5. 如果保存后未确认生效，先刷新查看磁盘和运行版本，再通过独立管理通道检查服务状态与日志。需要回滚时检查同目录的 `policy.yaml.bak`，将上一份策略恢复到 `policy.yaml`，按需移除网页授权，重新执行上述校验和重启步骤。每次有效保存只保留上一份备份。
 
 ## 现有节点逐台迁移
 

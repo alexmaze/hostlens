@@ -172,6 +172,9 @@ func TestWebAuthFailClosedAndFullTOTPFlow(t *testing.T) {
 	if r := doJSONReq(h, "POST", "/api/auth/step-up", target, sessionCookies, nil); r.Code != 403 {
 		t.Fatal("reused TOTP", r.Code)
 	}
+	if r := doJSONReq(h, "PUT", "/api/nodes/demo/policy", nil, sessionCookies, nil); r.Code != 428 || !bytes.Contains(r.Body.Bytes(), []byte(`"action":"policy"`)) {
+		t.Fatal("policy requires a dedicated grant", r.Code, r.Body)
+	}
 	// 8. Logout invalidates session
 	res = doJSONReq(h, http.MethodPost, "/api/auth/logout", nil, sessionCookies, map[string]string{"Origin": "https://hostlens.example.com"})
 	if res.Code != http.StatusOK {

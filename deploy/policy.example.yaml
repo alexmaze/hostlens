@@ -1,4 +1,8 @@
-# 新节点在未创建 policy.yaml 时使用以下权限。仅在节点本机修改，重启 Agent 生效。
+# 新 Agent 缺少 policy.yaml 时只开启监控和容器日志，不授权任何目录。
+# 仅在已升级且信任 Hub 的目标机本地取消下一行注释，再重启 Hub 或 Agent。
+# allow_web_edit: true
+# 开启后，Hub 管理员可以授予 Agent 下列全部权限，包括宿主机终端。
+# Hub 本机仅使用 xray_manage 和 xray_firewall。
 permissions:
   monitoring: true
   container_logs: true

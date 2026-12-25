@@ -118,7 +118,15 @@ cp config.example.yaml config.yaml
 sudo /usr/local/bin/hostlens -config /etc/hostlens/agent.yaml -hub https://hostlens.example.com enroll
 ```
 
-注册码有效期为 5 分钟，使用一次即失效。长期通信凭据单独保存在 agent.token。新节点默认只开放监控与日志，额外权限通过[节点本地策略](deploy/policy.example.yaml)授予。打开终端、写文件、升级等操作需要 TOTP，授权绑定会话、节点和操作类别，最多持续 5 分钟。创建、删除、重发、撤销、轮换和批量升级使用一次性授权。
+注册码有效期为 5 分钟，使用一次即失效。长期通信凭据单独保存在 agent.token。新节点默认只开放监控与日志，额外权限通过[节点本地策略](deploy/policy.example.yaml)授予。打开终端、写文件、升级等操作需要 TOTP，授权绑定会话、节点和操作类别，最多持续 5 分钟。创建、删除、重发、撤销、轮换、策略保存和批量升级使用一次性授权。
+
+### 查看和编辑节点权限策略
+
+在「服务器总览 → 编辑节点 → 权限策略」查看磁盘配置和已加载的策略，或从 Agent 卡片的「权限策略」直接进入。支持分组开关、授权目录和可复制的 YAML 预览。预览只包括适用的策略字段，不含本机授权开关与注释。Hub 本机只管理 `xray_manage` 和 `xray_firewall`。
+
+先升级 Hub 和目标 Agent。默认只读，已登录管理员可查看策略及授权目录。**仅在完全信任 Hub 时**，在目标机主配置同目录的 `policy.yaml` 顶层加入 `allow_web_edit: true`，保留已有字段，文件权限设为 `0600`。运行 `check-config` 后重启目标服务。授权后 Hub 管理员可给 Agent 开启宿主机终端等全部权限。
+
+网页保存需确认变化并输入一次性动态码。目标机会备份原文件至 `policy.yaml.bak` 并重启。等待控制台确认运行版本已更新。具体命令、撤销和恢复方法见[策略授权与回滚](deploy/security.md#网页策略授权与回滚)。
 
 ## 配置说明
 
@@ -248,7 +256,7 @@ sudo systemctl enable --now hostlens
 
 ### 一键部署 Xray
 
-1. 升级 Hub 和目标 Agent。在目标机 HostLens 配置文件同目录的 `policy.yaml` 中，将下列权限按需合并到已有的 `permissions` 下，保留其他策略。默认关闭。保存为 0600，重启对应 Hub 或 Agent。部署需要 Linux amd64 或 arm64、root 权限，以及支持 DynamicUser 和 LoadCredential 的 systemd 247 或更高版本。Xray 自身通过独立的低权限账户运行。
+1. 升级 Hub 和目标 Agent。已授权网页编辑时，可从「权限策略」打开 Xray 管理所需权限并保存。手动配置时，在目标机 HostLens 配置文件同目录的 `policy.yaml` 中，将下列权限按需合并到已有的 `permissions` 下，保留其他策略。默认关闭。保存为 0600，重启对应 Hub 或 Agent。部署需要 Linux amd64 或 arm64、root 权限，以及支持 DynamicUser 和 LoadCredential 的 systemd 247 或更高版本。Xray 自身通过独立的低权限账户运行。
 
    ```yaml
    permissions:

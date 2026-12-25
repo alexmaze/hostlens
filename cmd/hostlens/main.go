@@ -100,10 +100,10 @@ func main() {
 		}
 	}
 	if flag.Arg(0) == "check-config" {
+		if _, err := cfg.LoadPolicy(); err != nil {
+			log.Fatal(err)
+		}
 		if cfg.Mode == "agent" {
-			if _, err := cfg.LoadPolicy(); err != nil {
-				log.Fatal(err)
-			}
 			if _, err := cfg.AgentToken(); err != nil {
 				log.Fatal(err)
 			}

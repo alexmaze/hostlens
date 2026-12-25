@@ -156,7 +156,7 @@ func TestGrantBoundaries(t *testing.T) {
 	if steps.valid(g, true) {
 		t.Fatal("expired grant")
 	}
-	for _, action := range []string{"batch", "create", "delete", "credential", "enrollment", "revoke"} {
+	for _, action := range []string{"batch", "create", "delete", "credential", "enrollment", "revoke", "policy"} {
 		g = grant{"id", action, "a,b"}
 		steps.put(g)
 		if steps.valid(grant{"id", action, "a,c"}, true) || !steps.valid(g, true) || steps.valid(g, true) {

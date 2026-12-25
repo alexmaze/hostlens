@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, setUnauthorizedHandler } from './api'
+import { navigation } from './navigation'
 import { AuthGate } from './components/AuthGate'
 import { ContainersPage } from './components/ContainersPage'
 import { CronPage } from './components/CronPage'
@@ -26,6 +27,8 @@ import type {
   TerminalTab,
 } from './types'
 
+const emptySnapshot: Snapshot = { projects: [], domains: [], containers: [] }
+
 export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null)
   const [securityOpen, setSecurityOpen] = useState(false)
@@ -37,7 +40,10 @@ export default function App() {
   const [hubBuildTime, setHubBuildTime] = useState('')
   const [publicUrl, setPublicUrl] = useState('')
   const [selectedNodeId, setSelectedNodeId] = useState<string>('all')
-  const [snapshot, setSnapshot] = useState<Snapshot>({ projects: [], domains: [], containers: [] })
+  const isGlobal = navigation[activeTab].scope === 'global'
+  const snapshotNodeId = isGlobal ? 'all' : selectedNodeId
+  const [snapshot, setSnapshot] = useState({ ...emptySnapshot, nodeId: 'all' })
+  const snapshotRequest = useRef(0)
   const [search, setSearch] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
@@ -48,6 +54,7 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('overview')
   const [drawerContainerId, setDrawerContainerId] = useState<string | undefined>(undefined)
   const [filesInitialPath, setFilesInitialPath] = useState<string | undefined>(undefined)
+  const [policyTarget, setPolicyTarget] = useState<NodeView | null>(null)
   const [dnsInitialZoneId, setDnsInitialZoneId] = useState<string | null>(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -123,17 +130,18 @@ export default function App() {
 
   const loadSnapshot = useCallback(
     async (force = false) => {
+      const request = ++snapshotRequest.current
       setRefreshing(true)
       try {
-        const data = await api.getSnapshot(selectedNodeId, force)
-        setSnapshot(data)
+        const data = await api.getSnapshot(snapshotNodeId, force)
+        if (request === snapshotRequest.current) setSnapshot({ ...data, nodeId: snapshotNodeId })
       } catch {
         // keep previous snapshot
       } finally {
-        setRefreshing(false)
+        if (request === snapshotRequest.current) setRefreshing(false)
       }
     },
-    [selectedNodeId]
+    [snapshotNodeId]
   )
 
   const hasActiveUpgrade = useMemo(
@@ -152,7 +160,7 @@ export default function App() {
     return () => clearInterval(timer)
   }, [loadNodes, hasActiveUpgrade, pageVisible, isAuthenticated])
 
-  // Load snapshot when selectedNodeId changes + 30s refresh (paused when tab is hidden)
+  // Load snapshot when the page scope changes + 30s refresh (paused when tab is hidden)
   useEffect(() => {
     if (!pageVisible || !isAuthenticated) return
     loadSnapshot(false)
@@ -214,14 +222,27 @@ export default function App() {
     )
   }, [snapshot.projects, drawerTarget])
 
+  // Global pages use all routes, while node menus retain the selected server and its counts.
+  const globalSnapshot = snapshot.nodeId === 'all' ? snapshot : emptySnapshot
+  const nodeSnapshot = useMemo(() => {
+    if (snapshot.nodeId === selectedNodeId) return snapshot
+    if (snapshot.nodeId !== 'all') return emptySnapshot
+    const matches = (item: { node_id?: string }) => (item.node_id || 'local') === selectedNodeId
+    return {
+      projects: snapshot.projects.filter(matches),
+      domains: snapshot.domains.filter(matches),
+      containers: snapshot.containers.filter(matches),
+    }
+  }, [snapshot, selectedNodeId])
+
   const counts = useMemo(
     () => ({
-      projects: snapshot.projects.length,
-      domains: snapshot.domains.length,
-      containers: snapshot.containers.length,
-      runningContainers: snapshot.containers.filter((c) => c.state === 'running').length,
+      projects: nodeSnapshot.projects.length,
+      domains: nodeSnapshot.domains.length,
+      containers: nodeSnapshot.containers.length,
+      runningContainers: nodeSnapshot.containers.filter((c) => c.state === 'running').length,
     }),
-    [snapshot]
+    [nodeSnapshot]
   )
 
   const nodeMemTotals = useMemo(() => {
@@ -361,7 +382,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar
           activeTab={activeTab}
-          selectedNode={selectedNode}
+          selectedNode={isGlobal ? null : selectedNode}
           nodes={nodes}
           search={search}
           onSearchChange={setSearch}
@@ -381,6 +402,8 @@ export default function App() {
           <div className="max-w-7xl mx-auto">
             {activeTab === 'nodes' && (
               <NodesPage
+                initialPolicyNode={policyTarget}
+                onPolicyOpened={() => setPolicyTarget(null)}
                 nodes={nodes}
                 search={search}
                 hubVersion={hubVersion}
@@ -400,7 +423,7 @@ export default function App() {
             )}
             {activeTab === 'overview' && (
               <OverviewPage
-                projects={snapshot.projects}
+                projects={nodeSnapshot.projects}
                 nodeMemTotals={nodeMemTotals}
                 search={search}
                 showNodeBadge={showNodeBadge}
@@ -410,8 +433,8 @@ export default function App() {
             )}
             {activeTab === 'domains' && (
               <DomainsPage
-                domains={snapshot.domains}
-                projects={snapshot.projects}
+                domains={nodeSnapshot.domains}
+                projects={nodeSnapshot.projects}
                 search={search}
                 showNodeBadge={showNodeBadge}
                 onSelectProject={handleSelectProject}
@@ -424,14 +447,14 @@ export default function App() {
             )}
             {activeTab === 'subhub' && (
               <SubHubPage nodes={nodes} search={search} refreshTick={refreshTick}
-                onFiles={handleOpenFiles} onNodes={() => setActiveTab('nodes')}
+                onFiles={handleOpenFiles} onPolicy={(node) => { setPolicyTarget(node); setActiveTab('nodes') }}
                 onTerminal={(n) => handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })} />
             )}
             {activeTab === 'dns' && (
               <DnsPage
                 search={search}
-                caddyDomains={snapshot.domains}
-                projects={snapshot.projects}
+                caddyDomains={globalSnapshot.domains}
+                projects={globalSnapshot.projects}
                 initialZoneId={dnsInitialZoneId}
                 onClearInitialZone={() => setDnsInitialZoneId(null)}
                 onSelectProject={handleSelectProject}
@@ -440,8 +463,8 @@ export default function App() {
             )}
             {activeTab === 'containers' && (
               <ContainersPage
-                containers={snapshot.containers}
-                projects={snapshot.projects}
+                containers={nodeSnapshot.containers}
+                projects={nodeSnapshot.projects}
                 nodeMemTotals={nodeMemTotals}
                 search={search}
                 showNodeBadge={showNodeBadge}

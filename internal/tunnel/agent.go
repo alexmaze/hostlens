@@ -1,8 +1,8 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
-
 	"encoding/json"
 	"fmt"
 	"log"
@@ -29,6 +29,8 @@ type Agent struct {
 	cfg         *config.Config
 	permissions config.Permissions
 	policyErr   error
+	policy      *config.PolicyManager
+	restart     chan struct{}
 	rotation    sync.Mutex
 	xray        *xray.Manager
 	docker      *collector.DockerCollector
@@ -51,8 +53,14 @@ func NewAgent(cfg *config.Config) *Agent {
 	if err != nil {
 		log.Printf("[agent] warning: compute self binary sha256: %v", err)
 	}
-	policy, policyErr := cfg.LoadPolicy()
-	return &Agent{xray: xray.New(fetchXray(cfg), &xray.Catalog{}, policy.Permissions.XrayFirewall), permissions: policy.Permissions, policyErr: policyErr,
+	manager, policyErr := config.NewPolicyManager(cfg, false)
+	policy := manager.Active()
+	return &Agent{
+		xray:         xray.New(fetchXray(cfg), &xray.Catalog{}, policy.Permissions.XrayFirewall),
+		permissions:  policy.Permissions,
+		policyErr:    policyErr,
+		policy:       manager,
+		restart:      make(chan struct{}),
 		cfg:          cfg,
 		docker:       docker,
 		host:         collector.NewHostCollector(cfg.PublicIPURL),
@@ -125,6 +133,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-a.restart:
+			return nil
 		case <-time.After(backoff):
 		}
 		backoff *= 2
@@ -369,7 +379,10 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 
 	// Close connection if parent ctx is cancelled
 	go func() {
-		<-sessCtx.Done()
+		select {
+		case <-sessCtx.Done():
+		case <-a.restart:
+		}
 		_ = conn.Close()
 	}()
 
@@ -556,6 +569,36 @@ func (a *Agent) handleRequest(ctx context.Context, env Envelope, send func(Envel
 			time.Sleep(350 * time.Millisecond)
 			os.Exit(0)
 		}()
+	case MethodPolicyGet:
+		view, err := a.policy.View()
+		if err != nil {
+			reply(nil, 409, err.Error())
+			return
+		}
+		reply(view, 200, "")
+	case MethodPolicyPut:
+		req, err := config.DecodePolicyUpdate(bytes.NewReader(env.Payload))
+		if err != nil {
+			reply(nil, 400, err.Error())
+			return
+		}
+		if !a.xray.LockControl() {
+			reply(nil, 409, "Xray 任务执行中，请稍后重试")
+			return
+		}
+		defer a.xray.UnlockControl()
+		if a.upgrading.Load() {
+			reply(nil, 409, "Agent 升级中")
+			return
+		}
+		result, status, err := a.policy.Save(req)
+		if err != nil {
+			reply(nil, status, err.Error())
+			return
+		}
+		log.Printf("[agent] policy updated (%v), restarting", result.Changes)
+		reply(result, 200, "")
+		time.AfterFunc(350*time.Millisecond, func() { close(a.restart) })
 	case MethodHostLensConfigGet:
 		content, err := a.cfg.EditorText()
 		if err != nil {

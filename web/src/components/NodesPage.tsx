@@ -20,15 +20,19 @@ import {
   Network,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Server,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react'
+import { NodePolicyPanel } from './NodePolicyPanel'
 import { api, formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
 import type { HubReleaseInfo, NodeView, UpgradeStatus } from '../types'
 
 interface NodesPageProps {
+  initialPolicyNode: NodeView | null
+  onPolicyOpened: () => void
   nodes: NodeView[]
   search: string
   hubVersion: string
@@ -42,6 +46,8 @@ interface NodesPageProps {
 }
 
 export function NodesPage({
+  initialPolicyNode,
+  onPolicyOpened,
   nodes,
   search,
   hubVersion,
@@ -55,7 +61,11 @@ export function NodesPage({
 }: NodesPageProps) {
   const [groupFilter, setGroupFilter] = useState<string>('all')
   const [showAddModal, setShowAddModal] = useState(false)
-  const [editingNode, setEditingNode] = useState<NodeView | null>(null)
+  const [editingNode, setEditingNode] = useState<NodeView | null>(initialPolicyNode)
+  const [openPolicy, setOpenPolicy] = useState(!!initialPolicyNode)
+  useEffect(() => {
+    if (initialPolicyNode) onPolicyOpened()
+  }, [initialPolicyNode, onPolicyOpened])
   const [installInfo, setInstallInfo] = useState<{
     title: string
     nodeName: string
@@ -345,7 +355,7 @@ export function NodesPage({
         <div>
           <h1 className="text-lg font-semibold tracking-tight">服务器总览</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            统一管理所有接入的云服务器，点击任意卡片进入单机视图，或在左侧切换「全部服务器」跨机检索
+            点击服务器卡片查看单机服务，或在「节点资源」中选择「全部服务器」跨机检索
           </p>
         </div>
 
@@ -557,7 +567,7 @@ export function NodesPage({
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
-                        onClick={() => setEditingNode(n)}
+                        onClick={() => { setOpenPolicy(false); setEditingNode(n) }}
                         title="编辑节点信息"
                         className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                       >
@@ -663,7 +673,11 @@ export function NodesPage({
                   {!n.is_local && <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
                     <span>{!n.online ? '离线 · 连接未验证' : n.capabilities?.includes('verified_tls_v1') ? 'WSS · Agent 已验证证书' : '旧版 · 证书校验未验证'}</span>
                     <span>{n.capabilities?.includes('signed_upgrade_v1') ? '支持验签' : '待迁移'}</span>
-                    <span>{n.capabilities?.includes('host_terminal') ? '宿主机终端已授权' : n.capabilities?.includes('verified_tls_v1') ? '受本地策略限制' : '权限未验证'}</span>
+                    <button className="hover:underline text-indigo-600 dark:text-indigo-400" onClick={e => {
+                      e.stopPropagation()
+                      setOpenPolicy(true)
+                      setEditingNode(n)
+                    }}>权限策略 · {n.capabilities?.includes('host_terminal') ? '宿主机终端已授权' : n.capabilities?.includes('verified_tls_v1') ? '受本地策略限制' : '权限未验证'}</button>
                     <span>{n.rotated_at ? '凭据更新 ' + formatRelativeTime(n.rotated_at) : n.enrolled ? '旧凭据' : '待注册'}</span>
                     {n.enrolled && n.online && <button className="text-rose-600" onClick={e => {e.stopPropagation(); void handleRotateToken(n, true)}}>紧急撤销</button>}
                   </div>}
@@ -922,7 +936,8 @@ export function NodesPage({
       {/* Edit Node Modal */}
       {editingNode && (
         <EditNodeModal
-          node={editingNode}
+          node={nodes.find(n => n.id === editingNode.id) ?? editingNode}
+          initialPolicy={openPolicy}
           onClose={() => setEditingNode(null)}
           onSaved={(notice) => {
             setEditingNode(null)
@@ -1155,15 +1170,32 @@ function AddNodeModal({
 }
 
 function EditNodeModal({
+  initialPolicy,
   node,
   onClose,
   onSaved,
 }: {
   node: NodeView
   onClose: () => void
+  initialPolicy: boolean
   onSaved: (notice?: string) => void
 }) {
-  const [tab, setTab] = useState<'info' | 'config'>('info')
+  const [tab, setTab] = useState<'info' | 'config' | 'policy'>(initialPolicy ? 'policy' : 'info')
+  const [policyDirty, setPolicyDirty] = useState(false)
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const canLeavePolicy = () => !policyBusy && (!policyDirty || window.confirm('要放弃未保存的权限策略修改吗？'))
+  const close = () => {
+    if (!savingConfig && canLeavePolicy()) onClose()
+  }
+  const switchTab = (next: typeof tab) => {
+    if (next === tab || !canLeavePolicy()) return
+    if (next === 'policy' && isDirty) {
+      if (!window.confirm('切换到权限策略将放弃未保存的 HostLens 配置，继续吗？')) return
+      setYamlContent(originalYaml)
+    }
+    setPolicyDirty(false)
+    setTab(next)
+  }
 
   // Basic info tab state
   const [name, setName] = useState(node.name)
@@ -1341,13 +1373,11 @@ function EditNodeModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
-        onClick={() => {
-          if (!savingConfig) onClose()
-        }}
+        onClick={close}
       />
       <div
         className={`relative w-full ${
-          tab === 'config' ? 'max-w-2xl' : 'max-w-md'
+          tab !== 'info' ? 'max-w-2xl' : 'max-w-md'
         } max-h-[90dvh] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl p-4 sm:p-5 space-y-4 transition-all`}
       >
         <div className="flex items-center justify-between gap-3">
@@ -1360,46 +1390,43 @@ function EditNodeModal({
             </h3>
           </div>
           <button
-            onClick={onClose}
-            disabled={savingConfig}
+            onClick={close}
+            aria-label="关闭编辑节点"
+            disabled={savingConfig || policyBusy}
             className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-500 cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Tabs */}
         <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs">
-          <button
-            type="button"
-            disabled={savingConfig || !!restartingMsg}
-            onClick={() => setTab('info')}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
-              tab === 'info'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-2xs'
-                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>基本信息</span>
-          </button>
-          <button
-            type="button"
-            disabled={savingInfo}
-            onClick={() => setTab('config')}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
-              tab === 'config'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-2xs'
-                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <FileCode2 className="w-3.5 h-3.5" />
-            <span>HostLens 配置</span>
-            {isDirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="有未保存修改" />}
-          </button>
+          {([
+            ['info', '基本信息', Edit3, false],
+            ['config', 'HostLens 配置', FileCode2, isDirty],
+            ['policy', '权限策略', ShieldCheck, policyDirty],
+          ] as const).map(([key, label, Icon, dirty]) => (
+            <button
+              type="button"
+              key={key}
+              disabled={savingInfo || savingConfig || !!restartingMsg || policyBusy}
+              onClick={() => switchTab(key)}
+              aria-pressed={tab === key}
+              className={`flex-auto sm:flex-1 inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1 py-1.5 rounded-md whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
+                tab === key
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Icon className="hidden sm:block w-3.5 h-3.5" />
+              {label}
+              {dirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="有未保存修改" />}
+            </button>
+          ))}
         </div>
 
-        {tab === 'info' ? (
+        {tab === 'policy' ? (
+          <NodePolicyPanel node={node} onSaved={onSaved} onDirty={setPolicyDirty} onBusy={setPolicyBusy} />
+        ) : tab === 'info' ? (
           <form onSubmit={handleInfoSubmit} className="space-y-3 text-xs">
             <div>
               <label className="block text-zinc-500 mb-1">服务器名称</label>
@@ -1443,7 +1470,7 @@ function EditNodeModal({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={close}
                 className="px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
               >
                 取消
@@ -1537,8 +1564,8 @@ function EditNodeModal({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={onClose}
-                disabled={savingConfig}
+                onClick={close}
+                disabled={savingConfig || policyBusy}
                 className="px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer disabled:opacity-50"
               >
                 {restartingMsg ? '后台等待' : '取消'}
@@ -1695,7 +1722,7 @@ function LegacyUpgradeModal({
         </div>
 
         <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-          请从可信渠道获取安装工具、发布公钥和签名包，在目标机核对 {base} 和本地权限策略，然后执行原地升级。已禁用自升级的节点需要在本机管理策略。
+          请从可信渠道获取安装工具、发布公钥和签名包，在目标机核对 {base} 和本地权限策略，然后执行原地升级。已禁用自升级时，可在「编辑节点 → 权限策略」查看授权状态。
         </p>
 
         <div className="space-y-2">
