@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Dialog } from '../Dialog'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -24,12 +25,13 @@ import type {
 } from '../../dns/types'
 
 interface DnsHostsTabProps {
+  refreshTick: number
   search: string
   onOpenZone: (zoneId: string) => void
   onSelectNode?: (nodeId: string) => void
 }
 
-export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabProps) {
+export function DnsHostsTab({ refreshTick, search, onOpenZone, onSelectNode }: DnsHostsTabProps) {
   const [hosts, setHosts] = useState<DnsHost[]>([])
   const [sourceFilter, setSourceFilter] = useState<'all' | 'node' | 'custom'>('all')
   const [loading, setLoading] = useState(false)
@@ -67,28 +69,32 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
   const [rolloutResult, setRolloutResult] = useState<DnsRolloutResult | null>(null)
   const [rolloutBusy, setRolloutBusy] = useState(false)
 
+  const lastRequest = useRef(0)
   const loadHosts = useCallback(async () => {
+    const request = ++lastRequest.current
+    setError('')
     setLoading(true)
     try {
       const list = await dnsApi.listHosts({
         q: search.trim() || undefined,
         source: sourceFilter === 'all' ? undefined : sourceFilter,
       })
+      if (request !== lastRequest.current) return
       setHosts(list || [])
       if (selectedHost) {
         const updated = (list || []).find((h) => h.id === selectedHost.id)
         if (updated) setSelectedHost(updated)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载主机列表失败')
+      if (request === lastRequest.current) setError(err instanceof Error ? err.message : '加载主机列表失败')
     } finally {
-      setLoading(false)
+      if (request === lastRequest.current) setLoading(false)
     }
   }, [search, sourceFilter, selectedHost?.id])
 
   useEffect(() => {
     loadHosts()
-  }, [loadHosts])
+  }, [loadHosts, refreshTick])
 
   const openHostDetail = async (h: DnsHost) => {
     setSelectedHost(h)
@@ -446,7 +452,7 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 space-y-4 h-fit">
           {!selectedHost ? (
             <div className="py-12 text-center text-xs text-zinc-500">
-              点击左侧任意节点或外部主机，查看其 IP 地址、反向绑定的域名记录以及改 IP 同步操作
+              选择节点或外部主机，查看 IP 地址、关联域名及同步操作
             </div>
           ) : (
             <>
@@ -564,7 +570,7 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
 
       {/* Create External Host Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="创建主机" onDismiss={() => setCreateOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">新增外部主机</h3>
@@ -627,12 +633,12 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Batch Import Modal */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="导入主机" onDismiss={() => setImportOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">批量导入外部主机</h3>
@@ -697,12 +703,12 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
               </div>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Match By IP Modal */}
       {matchOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="匹配记录" onDismiss={() => setMatchOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-2xl rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">按 IP 扫描并批量绑定历史记录</h3>
@@ -769,12 +775,12 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
               </div>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Rollout Modal */}
       {rolloutTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="同步 IP" onDismiss={() => !rolloutBusy && setRolloutTarget(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-xl rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">
@@ -782,6 +788,7 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
               </h3>
               <button
                 type="button"
+                disabled={rolloutBusy}
                 onClick={() => setRolloutTarget(null)}
                 className="cursor-pointer"
               >
@@ -899,7 +906,7 @@ export function DnsHostsTab({ search, onOpenZone, onSelectNode }: DnsHostsTabPro
               </div>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

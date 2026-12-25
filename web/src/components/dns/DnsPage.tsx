@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cloud,
   Globe,
@@ -20,8 +20,9 @@ interface DnsPageProps {
   search: string
   caddyDomains: DomainRoute[]
   projects: ProjectSummary[]
-  initialZoneId?: string | null
-  onClearInitialZone?: () => void
+  activeZoneId: string | null
+  onChangeZone: (id: string | null) => void
+  refreshTick: number
   onSelectProject?: (p: ProjectSummary) => void
   onSelectNode?: (nodeId: string) => void
 }
@@ -30,8 +31,7 @@ export function DnsPage({
   search,
   caddyDomains,
   projects,
-  initialZoneId,
-  onClearInitialZone,
+  activeZoneId, onChangeZone, refreshTick,
   onSelectProject,
   onSelectNode,
 }: DnsPageProps) {
@@ -40,41 +40,43 @@ export function DnsPage({
   const [globalReadonly, setGlobalReadonly] = useState(false)
   const [zones, setZones] = useState<DnsZone[]>([])
   const [accountFilter, setAccountFilter] = useState<string>('all')
-  const [activeZoneId, setActiveZoneId] = useState<string | null>(initialZoneId || null)
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState('')
 
+  const request = useRef(0)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [lastSync, setLastSync] = useState('')
   useEffect(() => {
-    if (initialZoneId) {
-      setSubTab('zones')
-      setActiveZoneId(initialZoneId)
-      onClearInitialZone?.()
-    }
-  }, [initialZoneId, onClearInitialZone])
+    if (activeZoneId) setSubTab('zones')
+  }, [activeZoneId])
 
   const loadAll = useCallback(async () => {
-    try {
-      const [accRes, zoneList] = await Promise.all([
-        dnsApi.listAccounts(),
-        dnsApi.listZones(),
-      ])
-      setAccounts(accRes.data || [])
-      setGlobalReadonly(Boolean(accRes.globalReadonly))
-      setZones(zoneList || [])
-    } catch {
-      // ignore
-    }
+    const id = ++request.current
+    setLoading(true)
+    const [acc, list] = await Promise.allSettled([dnsApi.listAccounts(), dnsApi.listZones()])
+    if (id !== request.current) return
+    const errors = []
+    if (acc.status === 'fulfilled') {
+      setAccounts(acc.value.data || [])
+      setGlobalReadonly(Boolean(acc.value.globalReadonly))
+    } else errors.push('云账号')
+    if (list.status === 'fulfilled') setZones(list.value || [])
+    else errors.push('域名列表')
+    setLoadError(errors.length ? errors.join('、') + '加载失败，已有数据可能过期' : '')
+    setLoading(false)
   }, [])
 
   useEffect(() => {
     loadAll()
-  }, [loadAll])
+  }, [loadAll, refreshTick])
 
   const handleSyncZones = async () => {
     setSyncing(true)
     setSyncMsg('')
     try {
       const res = await dnsApi.syncZones()
+      setLastSync(new Date().toLocaleTimeString())
       await loadAll()
       const errCount = res.errors ? Object.keys(res.errors).length : 0
       setSyncMsg(
@@ -138,7 +140,7 @@ export function DnsPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 p-1 border border-zinc-200 dark:border-zinc-800">
+        <div className="grid w-full grid-cols-2 gap-1 rounded-lg sm:flex sm:w-auto bg-zinc-100 dark:bg-zinc-900 p-1 border border-zinc-200 dark:border-zinc-800">
           {subTabs.map((t) => {
             const Icon = t.icon
             const active = subTab === t.id
@@ -148,9 +150,9 @@ export function DnsPage({
                 type="button"
                 onClick={() => {
                   setSubTab(t.id)
-                  if (t.id !== 'zones') setActiveZoneId(null)
+                  if (activeZoneId && t.id !== 'zones') onChangeZone(null)
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
                     : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -169,24 +171,30 @@ export function DnsPage({
         </div>
       </div>
 
+      {loadError && <div role="alert" className="notice">
+        {loadError}<button className="ml-3 underline" disabled={loading} onClick={loadAll}>重试</button>
+      </div>}
+      {loading && <p role="status" className="text-xs text-zinc-500">正在刷新云账号和域名列表…</p>}
       {/* Zones Sub-tab */}
       {subTab === 'zones' &&
         (activeZoneId ? (
           <DnsZoneDetail
+            key={activeZoneId}
             zoneId={activeZoneId}
+            refreshTick={refreshTick}
             allZones={zones}
             caddyDomains={caddyDomains}
             projects={projects}
             search={search}
-            onBack={() => setActiveZoneId(null)}
-            onOpenZone={(id) => setActiveZoneId(id)}
+            onBack={() => onChangeZone(null)}
+            onOpenZone={(id) => onChangeZone(id)}
             onSelectProject={onSelectProject}
             onSelectNode={onSelectNode}
           />
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={accountFilter}
                   onChange={(e) => setAccountFilter(e.target.value)}
@@ -199,6 +207,7 @@ export function DnsPage({
                     </option>
                   ))}
                 </select>
+                {lastSync && <span className="text-xs text-zinc-500">最近同步 {lastSync}</span>}
                 {syncMsg && <span className="text-xs text-zinc-500">{syncMsg}</span>}
               </div>
 
@@ -213,7 +222,7 @@ export function DnsPage({
               </button>
             </div>
 
-            {accounts.length === 0 ? (
+            {!zones.length && (loading || loadError) ? null : !zones.length && !accounts.length ? (
               <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-2">
                 <Cloud className="w-8 h-8 mx-auto text-zinc-400" />
                 <div className="text-sm font-medium">还没有接入云解析账号</div>
@@ -230,7 +239,7 @@ export function DnsPage({
               </div>
             ) : filteredZones.length === 0 ? (
               <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                没有匹配的域名，点击右上角「同步全部域名」拉取最新列表
+                {search || accountFilter !== 'all' ? '没有匹配的域名，请调整筛选条件' : '暂无域名，点击「同步全部域名」从云端获取'}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -239,14 +248,14 @@ export function DnsPage({
                   return (
                     <div
                       key={z.id}
-                      onClick={() => setActiveZoneId(z.id)}
+                      onClick={() => onChangeZone(z.id)}
                       className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 hover:border-indigo-400 dark:hover:border-indigo-500/60 p-4 cursor-pointer transition-colors space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-mono font-semibold text-sm text-indigo-600 dark:text-indigo-400 truncate">
+                          <button className="block max-w-full truncate font-mono font-semibold text-sm text-indigo-600 dark:text-indigo-400">
                             {z.name}
-                          </div>
+                          </button>
                           <div className="text-[11px] text-zinc-500 mt-0.5 truncate">
                             {z.accountName}
                           </div>
@@ -283,16 +292,17 @@ export function DnsPage({
 
       {subTab === 'hosts' && (
         <DnsHostsTab
+          refreshTick={refreshTick}
           search={search}
           onOpenZone={(zoneId) => {
             setSubTab('zones')
-            setActiveZoneId(zoneId)
+            onChangeZone(zoneId)
           }}
           onSelectNode={onSelectNode}
         />
       )}
 
-      {subTab === 'accounts' && (
+      {subTab === 'accounts' && (!loadError.includes('云账号') || !!accounts.length) && (
         <DnsAccountsTab
           accounts={accounts}
           globalReadonly={globalReadonly}
@@ -300,7 +310,7 @@ export function DnsPage({
         />
       )}
 
-      {subTab === 'audit' && <DnsAuditTab />}
+      {subTab === 'audit' && <DnsAuditTab refreshTick={refreshTick} />}
     </div>
   )
 }

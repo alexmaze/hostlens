@@ -1,3 +1,7 @@
+import { Dialog } from './Dialog'
+import { useDraft, type DraftRef } from './DraftGuard'
+import { actionUnavailable } from '../nodeActions'
+import type { NodeView } from '../types'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
@@ -32,7 +36,10 @@ import { StatusDot } from './OverviewPage'
 export type DrawerTab = 'overview' | 'configs' | 'env' | 'logs'
 
 interface ServiceDrawerProps {
-  project: ProjectSummary | null
+  project: ProjectSummary
+  node?: NodeView
+  draft: DraftRef
+  guard: (leave: () => void) => void
   hostMemTotal?: number
   initialTab?: DrawerTab
   initialContainerId?: string
@@ -48,7 +55,7 @@ interface LogEntry {
 }
 
 export function ServiceDrawer({
-  project,
+  project, node, draft, guard,
   hostMemTotal,
   initialTab = 'overview',
   initialContainerId,
@@ -65,6 +72,11 @@ export function ServiceDrawer({
   const [tagsText, setTagsText] = useState('')
   const [links, setLinks] = useState<MetaLink[]>([])
   const [savingMeta, setSavingMeta] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [original, setOriginal] = useState(() => JSON.stringify([
+    project.meta?.note || '', (project.meta?.tags || []).join(', '), project.meta?.links || [],
+  ]))
+  const logReason = actionUnavailable(node, 'logs')
   const [savedNotice, setSavedNotice] = useState(false)
 
   // Config viewer state
@@ -111,34 +123,26 @@ export function ServiceDrawer({
     setLogPaused(false)
   }, [project?.node_id, project?.id, initialTab, initialContainerId])
 
-  // Escape key closes drawer
   useEffect(() => {
-    if (!project) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [project, onClose])
-
-  // Load config file content
-  useEffect(() => {
-    if (!project || tab !== 'configs' || !selectedConfigPath || selectedConfigPath === '__caddy__') {
+    if (!project || !node?.online || tab !== 'configs' || !selectedConfigPath || selectedConfigPath === '__caddy__') {
       return
     }
     const targetNodeId = project.node_id || 'local'
+    let current = true
     setConfigLoading(true)
+    setConfigContent(null)
     setConfigError('')
     api
       .getNodeConfigFile(targetNodeId, selectedConfigPath)
-      .then(setConfigContent)
-      .catch((err) => setConfigError(String(err)))
-      .finally(() => setConfigLoading(false))
-  }, [project?.node_id, project?.id, tab, selectedConfigPath])
+      .then(res => { if (current) setConfigContent(res) })
+      .catch(err => { if (current) setConfigError(String(err)) })
+      .finally(() => { if (current) setConfigLoading(false) })
+    return () => { current = false }
+  }, [project?.node_id, project?.id, tab, selectedConfigPath, node?.online])
 
   // Stream container logs via SSE
   useEffect(() => {
-    if (!project || tab !== 'logs' || !selectedContainerId) {
+    if (!project || logReason || tab !== 'logs' || !selectedContainerId) {
       setLogStatus('idle')
       return
     }
@@ -170,7 +174,7 @@ export function ServiceDrawer({
     return () => {
       es.close()
     }
-  }, [project?.node_id, project?.id, tab, selectedContainerId, logTail])
+  }, [project?.node_id, project?.id, tab, selectedContainerId, logTail, logReason])
 
   useEffect(() => {
     if (tab === 'logs' && !logPaused) {
@@ -196,9 +200,8 @@ export function ServiceDrawer({
     return logs.filter((l) => l.line.toLowerCase().includes(q))
   }, [logs, logFilter])
 
-  if (!project) return null
-
   const handleSaveMeta = async () => {
+    setSaveError('')
     setSavingMeta(true)
     setSavedNotice(false)
     try {
@@ -206,6 +209,9 @@ export function ServiceDrawer({
         .split(/[,，]/)
         .map((s) => s.trim())
         .filter(Boolean)
+      if (links.some(link => !!link.label.trim() !== !!link.url.trim())) {
+        throw new Error('请同时填写链接名称与地址，或删除未完成的链接')
+      }
       const cleanLinks = links.filter((l) => l.label.trim() && l.url.trim())
       const targetNodeId = project.node_id || 'local'
       const saved = await api.updateNodeMeta(targetNodeId, project.id, {
@@ -213,6 +219,7 @@ export function ServiceDrawer({
         tags,
         links: cleanLinks,
       })
+      setOriginal(JSON.stringify([note, tagsText, links]))
       onMetaSaved(targetNodeId, project.id, saved)
       setSavedNotice(true)
       setTimeout(() => setSavedNotice(false), 2000)
@@ -221,6 +228,11 @@ export function ServiceDrawer({
     }
   }
 
+  const dirty = JSON.stringify([note, tagsText, links]) !== original
+  useDraft(draft, dirty || savingMeta ? {
+    label: `「${project.name}」有未保存的备注、标签或链接`, save: handleSaveMeta, busy: savingMeta,
+  } : null)
+  const requestClose = () => guard(onClose)
   const copyText = (text: string) => {
     navigator.clipboard.writeText(text)
     setCopied(true)
@@ -232,11 +244,11 @@ export function ServiceDrawer({
     .join('\n\n')
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <Dialog aria-label="服务详情" onDismiss={() => requestClose()} className="fixed inset-0 z-50 flex justify-end">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
-        onClick={onClose}
+        onClick={requestClose}
       />
 
       {/* Drawer panel */}
@@ -245,7 +257,7 @@ export function ServiceDrawer({
         <div className="px-3.5 sm:px-5 py-3 sm:py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <StatusDot status={project.status} />
+              {node?.online ? <StatusDot status={project.status} /> : <span className="shrink-0 text-xs text-amber-600">离线缓存</span>}
               <h2 className="font-semibold text-base truncate">{project.name}</h2>
               {project.node_name && (
                 <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium shrink-0">
@@ -264,10 +276,11 @@ export function ServiceDrawer({
                 </div>
                 {onOpenFiles && (
                   <button
-                    onClick={() => {
+                    disabled={!node?.online || !node.supports_file_manager}
+                    onClick={() => guard(() => {
                       onOpenFiles(project.node_id || 'local', project.work_dir!)
                       onClose()
-                    }}
+                    })}
                     title="在文件管理中打开此目录"
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
                   >
@@ -277,7 +290,8 @@ export function ServiceDrawer({
                 )}
                 {onOpenTerminal && (
                   <button
-                    onClick={() => {
+                    disabled={!!actionUnavailable(node, 'host')}
+                    onClick={() => guard(() => {
                       onOpenTerminal({
                         nodeId: project.node_id || 'local',
                         nodeName: project.node_name,
@@ -285,8 +299,8 @@ export function ServiceDrawer({
                         cwd: project.work_dir!,
                       })
                       onClose()
-                    }}
-                    title="在此目录打开宿主机终端"
+                    })}
+                    title={actionUnavailable(node, 'host') || '在此目录打开宿主机终端'}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0 cursor-pointer"
                   >
                     <Terminal className="w-3 h-3" />
@@ -297,7 +311,7 @@ export function ServiceDrawer({
             )}
           </div>
           <button
-            onClick={onClose}
+            onClick={requestClose}
             className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-500 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -321,7 +335,7 @@ export function ServiceDrawer({
               {
                 id: 'logs',
                 label: '实时日志',
-                hidden: project.containers.length === 0,
+                hidden: project.containers.length === 0 || !!logReason,
               },
             ] as const
           )
@@ -463,7 +477,8 @@ export function ServiceDrawer({
                             <span className="text-[11px] text-zinc-500">{c.status}</span>
                             {onOpenTerminal && c.state === 'running' && (
                               <button
-                                onClick={() => {
+                                disabled={!!actionUnavailable(node, 'container')}
+                                onClick={() => guard(() => {
                                   onOpenTerminal({
                                     nodeId: project.node_id || 'local',
                                     nodeName: project.node_name,
@@ -472,8 +487,8 @@ export function ServiceDrawer({
                                     containerName: c.name,
                                   })
                                   onClose()
-                                }}
-                                title="进入容器交互终端"
+                                })}
+                                title={actionUnavailable(node, 'container') || '进入容器交互终端'}
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 cursor-pointer"
                               >
                                 <Terminal className="w-3 h-3" />
@@ -609,18 +624,19 @@ export function ServiceDrawer({
               <section className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
                 <div className="flex items-center justify-between">
                   <h3 className="font-semibold text-zinc-500 uppercase tracking-wider text-[11px]">
-                    自定义备注、标签与链接
+                    自定义备注、标签与链接{dirty && <span className="ml-2 text-amber-600">未保存</span>}
                   </h3>
                   <button
-                    onClick={handleSaveMeta}
+                    onClick={() => handleSaveMeta().catch(e => setSaveError(e.message || '保存失败，请重试'))}
                     disabled={savingMeta}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {savedNotice ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
-                    <span>{savedNotice ? '已保存' : savingMeta ? '保存中...' : '保存备注'}</span>
+                    <span>{savedNotice && !dirty ? '已保存' : savingMeta ? '保存中...' : '保存备注'}</span>
                   </button>
                 </div>
 
+                {saveError && <p role="alert" className="text-rose-500">{saveError}</p>}
                 <div className="space-y-2.5">
                   <div>
                     <label className="block text-zinc-500 mb-1">备注说明</label>
@@ -829,7 +845,8 @@ export function ServiceDrawer({
             </div>
           )}
 
-          {tab === 'logs' && (
+          {tab === 'logs' && logReason && <p className="notice">{logReason}</p>}
+          {tab === 'logs' && !logReason && (
             <div className="h-full flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -915,6 +932,6 @@ export function ServiceDrawer({
           )}
         </div>
       </div>
-    </div>
+    </Dialog>
   )
 }

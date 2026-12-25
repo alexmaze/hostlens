@@ -5,20 +5,14 @@ import type { CronData, NodeView } from '../types'
 interface CronPageProps {
   nodeId: string
   nodes: NodeView[]
-  onSelectNode: (id: string) => void
   search: string
   refreshTick: number
 }
 
-export function CronPage({ nodeId, nodes, onSelectNode, search, refreshTick }: CronPageProps) {
-  const effectiveNodeId = useMemo(() => {
-    if (nodeId !== 'all') return nodeId
-    return nodes.find((n) => n.online)?.id || nodes[0]?.id || 'local'
-  }, [nodeId, nodes])
-
+export function CronPage({ nodeId, nodes, search, refreshTick }: CronPageProps) {
   const effectiveNode = useMemo(
-    () => nodes.find((n) => n.id === effectiveNodeId) || null,
-    [nodes, effectiveNodeId]
+    () => nodes.find((n) => n.id === nodeId) || null,
+    [nodes, nodeId]
   )
 
   const [data, setData] = useState<CronData | null>(null)
@@ -26,21 +20,29 @@ export function CronPage({ nodeId, nodes, onSelectNode, search, refreshTick }: C
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!effectiveNodeId) return
+    let current = true
+    if (!effectiveNode?.online) {
+      setData(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     api
-      .getNodeCron(effectiveNodeId)
+      .getNodeCron(nodeId)
       .then((res) => {
+        if (!current) return
         setData(res)
         setError('')
       })
       .catch((err) => {
+        if (!current) return
         setData(null)
         setError(String(err))
       })
-      .finally(() => setLoading(false))
-  }, [effectiveNodeId, refreshTick])
+      .finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [nodeId, effectiveNode?.online, refreshTick])
 
   const q = search.trim().toLowerCase()
 
@@ -58,9 +60,9 @@ export function CronPage({ nodeId, nodes, onSelectNode, search, refreshTick }: C
     return list.filter((t) => `${t.unit} ${t.activates} ${t.next}`.toLowerCase().includes(q))
   }, [data, q])
 
-  if (loading && !data && !error) {
-    return <div className="p-8 text-center text-xs text-zinc-500">加载定时任务中...</div>
-  }
+  if (!effectiveNode?.online) return <p className="notice">「{effectiveNode?.name}」已离线，请在节点资源中切换服务器。</p>
+  if (error) return <p className="notice" role="alert">{error}，请点击顶部刷新重试。</p>
+  if (loading && !data) return <p className="p-8 text-center text-xs">正在加载…</p>
 
   return (
     <div className="space-y-6">
@@ -78,27 +80,8 @@ export function CronPage({ nodeId, nodes, onSelectNode, search, refreshTick }: C
             汇总所有用户与系统 crontab 以及 systemd timers
           </p>
         </div>
-        {nodeId === 'all' && nodes.length > 1 && (
-          <select
-            value={effectiveNodeId}
-            onChange={(e) => onSelectNode(e.target.value)}
-            className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs cursor-pointer"
-          >
-            {nodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.online ? '● ' : '○ '}
-                {n.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-6 text-center text-xs text-rose-600 dark:text-rose-400">
-          {error}
-        </div>
-      )}
+      </div>
 
       {/* Crontab */}
       <section className="space-y-2.5">
@@ -215,6 +198,7 @@ export function CronPage({ nodeId, nodes, onSelectNode, search, refreshTick }: C
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                {!timers.length && <tr><td colSpan={4} className="p-8 text-center text-zinc-500">没有匹配的systemd timer</td></tr>}
                 {timers.map((t) => (
                   <tr key={t.unit} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
                     <td className="py-2.5 px-4 font-mono font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">

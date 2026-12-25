@@ -1,6 +1,7 @@
+import { Dialog } from './Dialog'
 import { useEffect } from 'react'
 import { ChevronDown, Layers, Radar, X } from 'lucide-react'
-import { globalTabs, navigation, nodeTabs } from '../navigation'
+import { globalTabs, navigation, nodeTabs, singleNodeTab } from '../navigation'
 import type { NavTab, NodeView } from '../types'
 
 interface SidebarProps {
@@ -32,12 +33,11 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   useEffect(() => {
-    if (!mobileOpen || !onCloseMobile) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseMobile()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    if (!mobileOpen) return
+    const desktop = window.matchMedia('(min-width: 1024px)')
+    const close = () => { if (desktop.matches) onCloseMobile?.() }
+    desktop.addEventListener('change', close)
+    return () => desktop.removeEventListener('change', close)
   }, [mobileOpen, onCloseMobile])
   const onlineCount = nodes.filter((n) => n.online).length
   const updatableCount = nodes.filter(
@@ -145,6 +145,7 @@ export function Sidebar({
         <nav aria-label="节点资源" className="px-2.5 py-4">
           <h2 className="px-3 mb-2 text-xs font-semibold tracking-wider text-zinc-500 dark:text-zinc-400">
             节点资源
+            {singleNodeTab(activeTab) && <span className="float-right text-[11px] font-normal tracking-normal">单台服务器</span>}
           </h2>
           <div className="relative mb-2">
             <div className="absolute inset-y-0 left-3 flex items-center justify-center w-4 pointer-events-none">
@@ -161,7 +162,8 @@ export function Sidebar({
               onChange={(e) => onSelectNode(e.target.value)}
               className="w-full appearance-none dark:scheme-dark truncate rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 pl-9 pr-8 py-2.5 lg:py-2 text-xs font-medium text-indigo-800 dark:text-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 cursor-pointer"
             >
-              <option value="all">全部服务器 ({onlineCount}/{nodes.length} 在线)</option>
+              {!singleNodeTab(activeTab) && <option value="all">全部服务器 ({onlineCount}/{nodes.length} 在线)</option>}
+              {selectedNodeId !== 'all' && !selectedNode && <option value={selectedNodeId} disabled>节点不可用</option>}
               {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name}
@@ -236,7 +238,7 @@ export function Sidebar({
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <Dialog aria-label="导航菜单" onDismiss={() => onCloseMobile?.()} className="fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
             onClick={onCloseMobile}
@@ -245,7 +247,7 @@ export function Sidebar({
           <aside className="relative z-10 w-72 max-w-[85vw] h-full bg-white dark:bg-zinc-950 border-r border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col justify-between select-none pt-[env(safe-area-inset-top)]">
             {renderSidebarContent(true)}
           </aside>
-        </div>
+        </Dialog>
       )}
     </>
   )

@@ -6,6 +6,7 @@ import type { DnsDomainResolution } from '../dns/types'
 import type { DomainRoute, ProjectSummary } from '../types'
 
 interface DomainsPageProps {
+  offlineIds: Set<string>
   domains: DomainRoute[]
   projects: ProjectSummary[]
   search: string
@@ -16,6 +17,7 @@ interface DomainsPageProps {
 }
 
 export function DomainsPage({
+  offlineIds,
   domains,
   projects,
   search,
@@ -33,10 +35,12 @@ export function DomainsPage({
       setDnsMap({})
       return
     }
+    let current = true
     dnsApi
       .getDomainResolutions(allNames)
-      .then((res) => setDnsMap(res || {}))
-      .catch(() => {})
+      .then(res => { if (current) setDnsMap(res || {}) })
+      .catch(() => { if (current) setDnsMap({}) })
+    return () => { current = false }
   }, [domains])
 
   const projectById = useMemo(() => {
@@ -63,8 +67,28 @@ export function DomainsPage({
     )
   }, [domains, search])
 
+  const dnsBadge = (dom: string) => {
+    const dnsInfo = dnsMap[dom.trim().toLowerCase().replace(/\.$/, '')]
+    if (!dnsInfo || !onOpenDnsZone) return null
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenDnsZone(dnsInfo.zoneId)}
+        title={`${providerLabel(dnsInfo.provider)} 云解析：${dnsInfo.records.join(' / ')}`}
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+          dnsInfo.hasDrift
+            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25'
+        }`}
+      >
+        <Cloud className="w-2.5 h-2.5" />
+        <span>{dnsInfo.records[0] || '查看 DNS'}{dnsInfo.hasDrift && ' · 漂移'}</span>
+      </button>
+    )
+  }
+
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       <div>
         <h1 className="text-lg font-semibold tracking-tight">域名与反代路由</h1>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
@@ -73,10 +97,10 @@ export function DomainsPage({
       </div>
 
       {/* Mobile Card List */}
-      <div className="md:hidden space-y-2.5">
+      <div className="@min-[52rem]:hidden space-y-2.5">
         {filtered.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-            没有匹配的域名记录
+            {search ? '没有匹配的域名记录' : '暂无反代记录'}
           </div>
         ) : (
           filtered.map((d) => {
@@ -93,20 +117,22 @@ export function DomainsPage({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
                     {d.domains.map((dom) => (
-                      <a
-                        key={dom}
-                        href={domainURL(dom)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400 hover:underline break-all"
-                      >
-                        <Globe className="w-3.5 h-3.5 shrink-0" />
-                        <span>{dom}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
-                      </a>
+                      <div key={dom} className="flex flex-wrap items-center gap-1.5">
+                        <a
+                          href={domainURL(dom)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400 hover:underline break-all"
+                        >
+                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                          <span>{dom}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                        </a>
+                        {dnsBadge(dom)}
+                      </div>
                     ))}
                   </div>
-                  <DomainStatusBadge status={d.status} />
+                  <DomainStatusBadge status={offlineIds.has(d.node_id || 'local') ? 'cached' : d.status} />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -187,7 +213,7 @@ export function DomainsPage({
       </div>
 
       {/* Desktop Table */}
-      <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
+      <div className="hidden @min-[52rem]:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
@@ -202,6 +228,7 @@ export function DomainsPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+              {!filtered.length && <tr><td colSpan={7} className="p-8 text-center text-zinc-500">{search ? '没有匹配的域名记录' : '暂无反代记录'}</td></tr>}
               {filtered.map((d) => {
                 const rowKey = `${d.node_id || 'local'}::${d.primary}::${d.line_start}`
                 const isOpen = expanded === rowKey
@@ -226,7 +253,6 @@ export function DomainsPage({
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="flex flex-col items-start gap-1">
                           {d.domains.map((dom) => {
-                            const dnsInfo = dnsMap[dom.trim().toLowerCase().replace(/\.$/, '')]
                             return (
                               <div key={dom} className="flex items-center gap-1.5 flex-wrap">
                                 <a
@@ -239,28 +265,14 @@ export function DomainsPage({
                                   <span>{dom}</span>
                                   <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
                                 </a>
-                                {dnsInfo && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenDnsZone?.(dnsInfo.zoneId)}
-                                    title={`${providerLabel(dnsInfo.provider)} 云解析：${dnsInfo.records.join(' / ')}`}
-                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
-                                      dnsInfo.hasDrift
-                                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                        : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25'
-                                    }`}
-                                  >
-                                    <Cloud className="w-2.5 h-2.5" />
-                                    <span>{dnsInfo.records[0]}</span>
-                                  </button>
-                                )}
+                                {dnsBadge(dom)}
                               </div>
                             )
                           })}
                         </div>
                       </td>
                       <td className="py-3 px-3.5 whitespace-nowrap">
-                        <DomainStatusBadge status={d.status} />
+                        <DomainStatusBadge status={offlineIds.has(d.node_id || 'local') ? 'cached' : d.status} />
                       </td>
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         {d.has_basic_auth ? (
@@ -360,14 +372,15 @@ function formatMatcher(matcher: string): string {
   return dup ? dup[1] : m
 }
 
-function DomainStatusBadge({ status }: { status: DomainRoute['status'] }) {
+function DomainStatusBadge({ status }: { status: DomainRoute['status'] | 'cached' }) {
   const map = {
+    cached: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700',
     up: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
     down: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400 border-rose-200/70 dark:border-rose-500/25',
     static: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700',
     unknown: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
   }
-  const labels = { up: '在线', down: '离线', static: '静态', unknown: '未知' }
+  const labels = { cached: '离线缓存', up: '在线', down: '离线', static: '静态', unknown: '未知' }
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] border whitespace-nowrap shrink-0 ${map[status]}`}>
       {labels[status]}

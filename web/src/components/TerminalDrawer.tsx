@@ -1,3 +1,5 @@
+import { actionUnavailable } from '../nodeActions'
+import { ActionMenu } from './ActionMenu'
 import {
   Box,
   ChevronDown,
@@ -16,6 +18,7 @@ import type { NodeView, TerminalOpenRequest, TerminalStatus, TerminalTab } from 
 import { TerminalView, type TerminalViewHandle } from './TerminalView'
 
 interface Props {
+  unavailable: string
   tabs: TerminalTab[]
   activeTabId: string | null
   open: boolean
@@ -37,13 +40,8 @@ interface TabRuntimeState {
 const MIN_HEIGHT = 200
 const DEFAULT_HEIGHT = 360
 
-function supportsTerminal(n: NodeView): boolean {
-  if (n.is_local) return true
-  return Boolean(n.capabilities?.includes('terminal'))
-}
-
 export function TerminalDrawer({
-  tabs,
+  tabs, unavailable,
   activeTabId,
   open,
   minimized,
@@ -76,6 +74,12 @@ export function TerminalDrawer({
   const draggingRef = useRef<{ startY: number; startHeight: number } | null>(null)
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0] || null
+  const selectedTab = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open || minimized) setNodeMenuOpen(false)
+    if (open && !minimized) selectedTab.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [activeTabId, open, minimized])
+  const reconnectReason = activeTab && actionUnavailable(nodes.find(n => n.id === activeTab.nodeId), activeTab.kind)
   const activeRuntime = activeTab ? runtimeMap[activeTab.id] : undefined
 
   useEffect(() => {
@@ -153,7 +157,7 @@ export function TerminalDrawer({
           ? undefined
           : maximized
             ? undefined
-            : { height: `${height}px` }
+            : { height: `min(${height}px, 85dvh)` }
       }
     >
       {/* VS Code-style Top Sash Resize Handle (overlaps top border, highlights blue on hover) */}
@@ -209,8 +213,9 @@ export function TerminalDrawer({
                   return (
                     <div
                       key={tab.id}
+                      ref={isAct ? selectedTab : null}
                       onClick={() => onSelectTab(tab.id)}
-                      className={`group relative flex h-full max-w-[210px] shrink-0 cursor-pointer items-center gap-2 border-r border-[#21262d] px-3 text-xs transition-colors ${
+                      className={`group relative flex h-full max-w-[calc(100vw-12rem)] sm:max-w-[210px] shrink-0 cursor-pointer items-center gap-2 border-r border-[#21262d] px-3 text-xs transition-colors ${
                         isAct
                           ? 'bg-[#0d1117] text-slate-100'
                           : 'border-b border-b-[#21262d] bg-[#161b22] text-slate-400 hover:bg-[#1c2128] hover:text-slate-200'
@@ -226,7 +231,7 @@ export function TerminalDrawer({
                       ) : (
                         <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-slate-200" />
                       )}
-                      <span className="truncate font-normal">{tab.title}</span>
+                      <button className="truncate font-normal" type="button" aria-pressed={isAct}>{tab.title}</button>
                       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} />
                       <button
                         onClick={(e) => {
@@ -234,8 +239,8 @@ export function TerminalDrawer({
                           onCloseTab(tab.id)
                         }}
                         title="关闭此终端"
-                        className={`ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded transition-opacity hover:bg-white/15 hover:text-white cursor-pointer ${
-                          isAct ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-70 hover:!opacity-100'
+                        className={`ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded transition-opacity hover:bg-white/15 hover:text-white cursor-pointer ${
+                          isAct ? 'opacity-70 hover:opacity-100' : 'opacity-60 sm:opacity-0 group-hover:opacity-70 hover:!opacity-100'
                         }`}
                       >
                         <X className="h-3 w-3" />
@@ -247,7 +252,7 @@ export function TerminalDrawer({
 
               {/* New Host Terminal Dropdown (VS Code '+' button on empty tab bar space) */}
               <div
-                className="relative flex flex-1 items-center border-b border-[#21262d] px-1.5"
+                className="flex sm:relative flex-1 items-center border-b border-[#21262d] px-1.5"
                 ref={nodeMenuRef}
               >
                 <button
@@ -258,14 +263,14 @@ export function TerminalDrawer({
                   <Plus className="h-3.5 w-3.5" />
                 </button>
                 {nodeMenuOpen && (
-                  <div className="absolute left-1.5 top-full z-50 mt-1 w-56 rounded-md border border-[#30363d] bg-[#1c2128] py-1 shadow-2xl">
+                  <div className="absolute left-2 sm:left-1.5 top-9 z-50 mt-1 w-48 sm:w-56 rounded-md border border-[#30363d] bg-[#1c2128] py-1 shadow-2xl">
                     <div className="border-b border-[#30363d] px-3 py-1.5 text-[11px] font-medium text-slate-400">
                       选择节点新建终端
                     </div>
                     <div className="max-h-60 overflow-y-auto py-1">
                       {nodes.map((n) => {
                         const online = n.online
-                        const supported = supportsTerminal(n)
+                        const supported = !actionUnavailable(n, 'host')
                         const disabled = !online || !supported
                         return (
                           <button
@@ -292,7 +297,7 @@ export function TerminalDrawer({
                             {!online ? (
                               <span className="shrink-0 text-[10px] text-slate-500">离线</span>
                             ) : !supported ? (
-                              <span className="shrink-0 text-[10px] text-amber-400">需升级</span>
+                              <span className="shrink-0 text-[10px] text-amber-400">未授权</span>
                             ) : n.is_local ? (
                               <span className="shrink-0 text-[10px] text-slate-500">本机</span>
                             ) : null}
@@ -400,8 +405,8 @@ export function TerminalDrawer({
 
               {/* Reconnect */}
               <button
-                onClick={() => onReconnectTab(activeTab.id)}
-                title="重新连接当前终端"
+                disabled={!!reconnectReason} onClick={() => onReconnectTab(activeTab.id)}
+                title={reconnectReason || '重新连接当前终端'}
                 className="flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100 cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -432,13 +437,19 @@ export function TerminalDrawer({
           </button>
 
           {/* Close all */}
-          <button
+          {tabs.length > 1 ? (
+            <ActionMenu label="终端管理" dark above={!isExpanded}>
+              <button onClick={() => {
+                if (window.confirm(`关闭全部 ${tabs.length} 个终端？所有会话都将断开。`)) onCloseDrawer()
+              }}>关闭全部终端（{tabs.length}）</button>
+            </ActionMenu>
+          ) : <button
             onClick={onCloseDrawer}
-            title="关闭所有终端"
+            title="关闭终端"
             className="flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100 cursor-pointer"
           >
             <X className="h-4 w-4" />
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -447,7 +458,19 @@ export function TerminalDrawer({
         {tabs.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-slate-400">
             <TerminalIcon className="h-8 w-8 text-slate-600" />
-            <div>点击左上角「+ 新建」选择节点，或在节点/容器/文件页一键打开终端</div>
+            <div>{unavailable ? `${unavailable}，请选择其他服务器` : '选择服务器以打开终端'}</div>
+            <div className="w-full max-w-sm space-y-1 overflow-y-auto">
+              {nodes.map(node => {
+                const reason = actionUnavailable(node, 'host')
+                return <button key={node.id} disabled={!!reason}
+                  className="flex w-full items-center justify-between rounded-lg bg-white/5 px-4 py-2 text-slate-100 hover:bg-white/10"
+                  onClick={() => onOpenNew({ nodeId: node.id, nodeName: node.name, kind: 'host' })}>
+                  <span className="truncate">{node.name}</span>
+                  <span className="shrink-0 text-xs text-slate-400">{reason || '打开终端'}</span>
+                </button>
+              })}
+              {!nodes.length && <p>暂无可用服务器</p>}
+            </div>
           </div>
         ) : (
           <div className="relative min-h-0 flex-1">
@@ -482,7 +505,7 @@ export function TerminalDrawer({
                     {activeRuntime.detail || '会话已断开'}
                   </span>
                   <button
-                    onClick={() => onReconnectTab(activeTab.id)}
+                    disabled={!!reconnectReason} onClick={() => onReconnectTab(activeTab.id)}
                     className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 font-medium text-white hover:bg-blue-500"
                   >
                     <RefreshCw className="h-3 w-3" />

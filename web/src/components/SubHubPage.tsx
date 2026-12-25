@@ -1,3 +1,4 @@
+import { ActionMenu } from './ActionMenu'
 import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowRight,
@@ -468,26 +469,28 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
               >
                 编辑
               </button>
-              <button
-                className={base}
-                disabled={busy}
-                onClick={() =>
-                  confirm('重置「' + d.name + '」的链接？旧链接立即失效。') &&
-                  run(() => showLink(d.id, d.name, true))
-                }
-              >
-                重置
-              </button>
-              <button
-                className={danger}
-                disabled={busy}
-                onClick={() =>
-                  confirm('撤销「' + d.name + '」的订阅？已下载的节点凭据仍可使用。') &&
-                  run(() => api('devices/' + d.id, {}, 'DELETE'))
-                }
-              >
-                撤销
-              </button>
+              <ActionMenu label={`管理订阅 ${d.name}`}>
+                <button
+                  className={base}
+                  disabled={busy}
+                  onClick={() =>
+                    confirm('重置「' + d.name + '」的链接？旧链接立即失效。') &&
+                    run(() => showLink(d.id, d.name, true))
+                  }
+                >
+                  重置
+                </button>
+                <button
+                  className={danger}
+                  disabled={busy}
+                  onClick={() =>
+                    confirm('撤销「' + d.name + '」的订阅？已下载的节点凭据仍可使用。') &&
+                    run(() => api('devices/' + d.id, {}, 'DELETE'))
+                  }
+                >
+                  撤销
+                </button>
+              </ActionMenu>
             </div>
           </div>
         ))}

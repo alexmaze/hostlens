@@ -17,6 +17,7 @@ import { domainURL, formatBytes, formatCPU, formatMemTooltip } from '../api'
 import type { ProjectSummary } from '../types'
 
 interface OverviewPageProps {
+  offlineIds: Set<string>
   projects: ProjectSummary[]
   nodeMemTotals?: Record<string, number>
   search: string
@@ -29,6 +30,7 @@ type StatusFilter = 'all' | 'running' | 'stopped' | 'workspace'
 type SortBy = 'default' | 'memory' | 'cpu'
 
 export function OverviewPage({
+  offlineIds,
   projects,
   nodeMemTotals = {},
   search,
@@ -145,7 +147,7 @@ export function OverviewPage({
 
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center text-sm text-zinc-500">
-          没有匹配的服务或项目
+          {search || filter !== 'all' ? '没有匹配的服务或项目' : '暂无服务或项目'}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -162,9 +164,11 @@ export function OverviewPage({
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <StatusDot status={p.status} />
+                    {offlineIds.has(p.node_id || 'local')
+                      ? <span className="shrink-0 text-[11px] text-zinc-500">离线缓存</span>
+                      : <StatusDot status={p.status} />}
                     <h2 className="font-semibold text-sm truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                      {p.name}
+                      <button className="max-w-full truncate align-middle">{p.name}</button>
                     </h2>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

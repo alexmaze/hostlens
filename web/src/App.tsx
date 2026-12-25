@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, setUnauthorizedHandler } from './api'
-import { navigation } from './navigation'
+import { useDraftGuard } from './components/DraftGuard'
+import { useConsoleRoute } from './useConsoleRoute'
+import { actionUnavailable } from './nodeActions'
+import { navigation, singleNodeTab } from './navigation'
 import { AuthGate } from './components/AuthGate'
 import { ContainersPage } from './components/ContainersPage'
 import { CronPage } from './components/CronPage'
@@ -18,7 +21,6 @@ import { TerminalDrawer } from './components/TerminalDrawer'
 import { TopBar } from './components/TopBar'
 import type {
   AuthStatus,
-  NavTab,
   NodeView,
   ProjectMeta,
   ProjectSummary,
@@ -33,29 +35,36 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null)
   const [securityOpen, setSecurityOpen] = useState(false)
 
-  const [activeTab, setActiveTab] = useState<NavTab>('nodes')
+  const authRequest = useRef(0)
+  const [authError, setAuthError] = useState(false)
+  const [nodeError, setNodeError] = useState(false)
+  const [nodesReady, setNodesReady] = useState(false)
+  const nodeRequest = useRef(0)
+  const { guard, draft, prompt } = useDraftGuard()
   const [nodes, setNodes] = useState<NodeView[]>([])
   const [hubVersion, setHubVersion] = useState('')
   const [hubCommit, setHubCommit] = useState('')
   const [hubBuildTime, setHubBuildTime] = useState('')
   const [publicUrl, setPublicUrl] = useState('')
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('all')
+  const { activeTab, selectedNodeId, zone, navigate, search, setSearch, main } = useConsoleRoute(nodes, guard, () => {
+    setDrawerTarget(null)
+    setMobileMenuOpen(false)
+    setSecurityOpen(false)
+  })
   const isGlobal = navigation[activeTab].scope === 'global'
   const snapshotNodeId = isGlobal ? 'all' : selectedNodeId
   const [snapshot, setSnapshot] = useState({ ...emptySnapshot, nodeId: 'all' })
   const snapshotRequest = useRef(0)
-  const [search, setSearch] = useState('')
+  const [snapshotError, setSnapshotError] = useState('')
+  const [updatedAt, setUpdatedAt] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
 
-  const [drawerTarget, setDrawerTarget] = useState<{ nodeId: string; projectId: string } | null>(
-    null
-  )
+  const [drawerTarget, setDrawerTarget] = useState<ProjectSummary | null>(null)
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('overview')
   const [drawerContainerId, setDrawerContainerId] = useState<string | undefined>(undefined)
   const [filesInitialPath, setFilesInitialPath] = useState<string | undefined>(undefined)
   const [policyTarget, setPolicyTarget] = useState<NodeView | null>(null)
-  const [dnsInitialZoneId, setDnsInitialZoneId] = useState<string | null>(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   // Global bottom terminal drawer state
@@ -85,11 +94,15 @@ export default function App() {
   }, [dark])
 
   const loadAuthStatus = useCallback(async () => {
+    const request = ++authRequest.current
+    setAuthError(false)
     try {
       const st = await api.authStatus()
-      setAuthStatus(st)
+      if (request === authRequest.current) setAuthStatus(st)
     } catch {
-      setAuthStatus({ initialized: false, authenticated: false })
+      if (request !== authRequest.current) return
+      setAuthStatus(null)
+      setAuthError(true)
     }
   }, [])
 
@@ -97,6 +110,7 @@ export default function App() {
     loadAuthStatus()
     setUnauthorizedHandler(() => {
       setSecurityOpen(false)
+      setDrawerTarget(null)
       setTerminalTabs([])
       setActiveTerminalTabId(null)
       setTerminalOpen(false)
@@ -111,20 +125,19 @@ export default function App() {
   const isAuthenticated = Boolean(authStatus?.authenticated)
 
   const loadNodes = useCallback(async () => {
+    const request = ++nodeRequest.current
     try {
       const res = await api.getNodes()
+      if (request !== nodeRequest.current) return
+      setNodesReady(true)
+      setNodeError(false)
       setNodes(res.nodes || [])
       setHubVersion(res.hub_version || '')
       setHubCommit(res.hub_commit || '')
       setHubBuildTime(res.hub_build_time || '')
       setPublicUrl(res.public_url || '')
-      setSelectedNodeId((prev) => {
-        if (prev === 'all') return prev
-        if ((res.nodes || []).some((n) => n.id === prev)) return prev
-        return 'all'
-      })
     } catch {
-      // keep previous nodes
+      if (request === nodeRequest.current) setNodeError(true)
     }
   }, [])
 
@@ -134,9 +147,12 @@ export default function App() {
       setRefreshing(true)
       try {
         const data = await api.getSnapshot(snapshotNodeId, force)
-        if (request === snapshotRequest.current) setSnapshot({ ...data, nodeId: snapshotNodeId })
+        if (request !== snapshotRequest.current) return
+        setSnapshot({ ...data, nodeId: snapshotNodeId })
+        setSnapshotError('')
+        setUpdatedAt(new Date().toLocaleTimeString())
       } catch {
-        // keep previous snapshot
+        if (request === snapshotRequest.current) setSnapshotError(snapshotNodeId)
       } finally {
         if (request === snapshotRequest.current) setRefreshing(false)
       }
@@ -175,26 +191,22 @@ export default function App() {
   }
 
   const handleSelectNode = (nodeId: string, jumpToOverview = false) => {
-    setSelectedNodeId(nodeId)
-    if (jumpToOverview && nodeId !== 'all') {
-      setActiveTab('overview')
-    }
+    navigate(jumpToOverview && nodeId !== 'all' ? 'overview' : activeTab, nodeId, zone)
   }
 
   const handleOpenFiles = (nodeId: string, path?: string) => {
-    setSelectedNodeId(nodeId)
     setFilesInitialPath(path)
-    setActiveTab('files')
+    navigate('files', nodeId)
   }
 
   const handleSelectProject = (p: ProjectSummary) => {
-    setDrawerTarget({ nodeId: p.node_id || 'local', projectId: p.id })
+    setDrawerTarget(p)
     setDrawerTab('overview')
     setDrawerContainerId(undefined)
   }
 
   const handleOpenContainer = (p: ProjectSummary, containerId: string, tab: 'logs' | 'env') => {
-    setDrawerTarget({ nodeId: p.node_id || 'local', projectId: p.id })
+    setDrawerTarget(p)
     setDrawerTab(tab)
     setDrawerContainerId(containerId)
   }
@@ -217,8 +229,8 @@ export default function App() {
     if (!drawerTarget) return null
     return (
       snapshot.projects.find(
-        (p) => (p.node_id || 'local') === drawerTarget.nodeId && p.id === drawerTarget.projectId
-      ) || null
+        (p) => (p.node_id || 'local') === (drawerTarget.node_id || 'local') && p.id === drawerTarget.id
+      ) || drawerTarget
     )
   }, [snapshot.projects, drawerTarget])
 
@@ -261,6 +273,11 @@ export default function App() {
   const handleOpenTerminal = useCallback(
     (req: TerminalOpenRequest) => {
       const node = nodes.find((n) => n.id === req.nodeId)
+      const reason = actionUnavailable(node, req.kind)
+      if (reason) {
+        window.alert(reason)
+        return
+      }
       const resolvedNodeName = req.nodeName || node?.name || req.nodeId
       let title = resolvedNodeName
       if (req.kind === 'container') {
@@ -329,21 +346,23 @@ export default function App() {
       }
       return
     }
-    const preferred =
-      (selectedNode && selectedNode.online ? selectedNode : null) ||
-      nodes.find((n) => n.online && (n.is_local || n.capabilities?.includes('terminal'))) ||
-      nodes.find((n) => n.online)
-    if (preferred) {
-      handleOpenTerminal({
-        nodeId: preferred.id,
-        nodeName: preferred.name,
-        kind: 'host',
-      })
+    if (!isGlobal && selectedNode && !actionUnavailable(selectedNode, 'host')) {
+      handleOpenTerminal({ nodeId: selectedNode.id, nodeName: selectedNode.name, kind: 'host' })
     } else {
       setTerminalOpen(true)
       setTerminalMinimized(false)
     }
-  }, [terminalTabs.length, terminalOpen, selectedNode, nodes, handleOpenTerminal])
+  }, [terminalTabs.length, terminalOpen, selectedNode, isGlobal, handleOpenTerminal])
+
+  if (authError) {
+    return (
+      <div className="grid min-h-dvh place-content-center gap-4 bg-zinc-50 p-5 text-center dark:bg-zinc-950 dark:text-zinc-100">
+        <h1 className="font-semibold">无法连接 HostLens</h1>
+        <p role="alert" className="text-sm">无法校验登录状态，请检查网络或 Hub 服务后重试。</p>
+        <button className="mx-auto rounded-lg bg-indigo-600 px-5 py-2 text-sm text-white" onClick={loadAuthStatus}>重新连接</button>
+      </div>
+    )
+  }
 
   if (authStatus === null) {
     return (
@@ -365,14 +384,29 @@ export default function App() {
     )
   }
 
+  const missingNode = nodesReady && selectedNodeId !== 'all' && !selectedNode
+  const usesSnapshot = !isGlobal && !singleNodeTab(activeTab)
+  const hasData = !!updatedAt && (snapshot.nodeId === 'all' || snapshot.nodeId === snapshotNodeId)
+  const failed = snapshotError === snapshotNodeId
+  const offline = nodes.filter(n => !n.online && (selectedNodeId === 'all' || n.id === selectedNodeId))
+  const projectNode = nodes.find(n => n.id === (drawerTarget?.node_id || 'local'))
+  const offlineIds = new Set(offline.map(n => n.id))
+  const pending = (!nodesReady && !nodeError) || (usesSnapshot && !hasData && !failed && !missingNode)
+  const unavailable = (!nodesReady && (activeTab === 'nodes' || !isGlobal)) ||
+    (missingNode && !isGlobal && activeTab !== 'files') || (usesSnapshot && !hasData)
+  const needsNode = singleNodeTab(activeTab) && selectedNodeId === 'all'
+
   return (
     <div className="h-[100dvh] flex overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       <Sidebar
         activeTab={activeTab}
-        onSelect={setActiveTab}
+        onSelect={tab => navigate(tab)}
         nodes={nodes}
         selectedNodeId={selectedNodeId}
-        onSelectNode={(id) => handleSelectNode(id, activeTab === 'nodes')}
+        onSelectNode={(id) => {
+          handleSelectNode(id, activeTab === 'nodes')
+          setMobileMenuOpen(false)
+        }}
         hubVersion={hubVersion}
         counts={counts}
         mobileOpen={mobileMenuOpen}
@@ -398,128 +432,166 @@ export default function App() {
           authUsername={authStatus.username}
         />
 
-        <main className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-6">
+        <main ref={main} className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-6">
           <div className="max-w-7xl mx-auto">
-            {activeTab === 'nodes' && (
-              <NodesPage
-                initialPolicyNode={policyTarget}
-                onPolicyOpened={() => setPolicyTarget(null)}
-                nodes={nodes}
-                search={search}
-                hubVersion={hubVersion}
-                hubCommit={hubCommit}
-                hubBuildTime={hubBuildTime}
-                publicUrl={publicUrl}
-                onSelectNode={(id) => handleSelectNode(id, true)}
-                onOpenFiles={(id) => handleOpenFiles(id)}
-                onOpenTerminal={(n) =>
-                  handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })
-                }
-                onNodesChanged={() => {
-                  loadNodes()
-                  loadSnapshot(false)
-                }}
-              />
+            {(nodeError || (failed && (usesSnapshot || activeTab === 'dns'))) && (
+              <div role="alert" className="notice mb-4">
+                {nodeError ? '服务器列表获取失败' : '资源快照获取失败'}
+                {hasData && !nodeError && `，正在显示上次数据（${updatedAt}）`}
+                <button className="ml-3 underline" onClick={handleRefresh}>重试</button>
+              </div>
             )}
-            {activeTab === 'overview' && (
-              <OverviewPage
-                projects={nodeSnapshot.projects}
-                nodeMemTotals={nodeMemTotals}
-                search={search}
-                showNodeBadge={showNodeBadge}
-                onSelectProject={handleSelectProject}
-                onSelectNode={(id) => handleSelectNode(id, false)}
-              />
+            {missingNode && (
+              <div className="notice mb-4">所选服务器已移除，请重新选择。
+                <button className="ml-2 underline" onClick={() => navigate('overview', 'all')}>查看全部服务器</button>
+              </div>
             )}
-            {activeTab === 'domains' && (
-              <DomainsPage
-                domains={nodeSnapshot.domains}
-                projects={nodeSnapshot.projects}
-                search={search}
-                showNodeBadge={showNodeBadge}
-                onSelectProject={handleSelectProject}
-                onSelectNode={(id) => handleSelectNode(id, false)}
-                onOpenDnsZone={(zoneId) => {
-                  setDnsInitialZoneId(zoneId)
-                  setActiveTab('dns')
-                }}
-              />
+            {usesSnapshot && !!offline.length && (
+              <div className="notice mb-4">离线节点仅显示缓存 · {offline.slice(0, 3).map(n => n.name).join('、')}
+                {offline.length > 3 && ` 等 ${offline.length} 台`}
+                {offline.length === 1 && offline[0].last_snapshot_at && ` · 上次快照 ${new Date(offline[0].last_snapshot_at).toLocaleString()}`}</div>
             )}
-            {activeTab === 'subhub' && (
-              <SubHubPage nodes={nodes} search={search} refreshTick={refreshTick}
-                onFiles={handleOpenFiles} onPolicy={(node) => { setPolicyTarget(node); setActiveTab('nodes') }}
-                onTerminal={(n) => handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })} />
+            {search && (
+              <div className="mb-3 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                <span className="truncate">{navigation[activeTab].label}中搜索「{search}」</span>
+                <button className="shrink-0 text-indigo-600 dark:text-indigo-400" onClick={() => setSearch('')}>清空筛选</button>
+              </div>
             )}
-            {activeTab === 'dns' && (
-              <DnsPage
-                search={search}
-                caddyDomains={globalSnapshot.domains}
-                projects={globalSnapshot.projects}
-                initialZoneId={dnsInitialZoneId}
-                onClearInitialZone={() => setDnsInitialZoneId(null)}
-                onSelectProject={handleSelectProject}
-                onSelectNode={(id) => handleSelectNode(id, true)}
-              />
-            )}
-            {activeTab === 'containers' && (
-              <ContainersPage
-                containers={nodeSnapshot.containers}
-                projects={nodeSnapshot.projects}
-                nodeMemTotals={nodeMemTotals}
-                search={search}
-                showNodeBadge={showNodeBadge}
-                onOpenContainer={handleOpenContainer}
-                onOpenTerminal={(c) =>
-                  handleOpenTerminal({
-                    nodeId: c.node_id || 'local',
-                    nodeName: c.node_name,
-                    kind: 'container',
-                    containerId: c.id,
-                    containerName: c.name,
-                  })
-                }
-                onSelectNode={(id) => handleSelectNode(id, false)}
-              />
-            )}
-            {activeTab === 'host' && (
-              <HostServicesPage
-                nodeId={selectedNodeId}
-                nodes={nodes}
-                onSelectNode={(id) => handleSelectNode(id, false)}
-                search={search}
-                refreshTick={refreshTick}
-              />
-            )}
-            {activeTab === 'cron' && (
-              <CronPage
-                nodeId={selectedNodeId}
-                nodes={nodes}
-                onSelectNode={(id) => handleSelectNode(id, false)}
-                search={search}
-                refreshTick={refreshTick}
-              />
-            )}
-            {activeTab === 'files' && (
-              <FilesPage
-                nodeId={selectedNodeId}
-                nodes={nodes}
-                initialPath={filesInitialPath}
-                onConsumedInitialPath={() => setFilesInitialPath(undefined)}
-                onSelectNode={(id) => handleSelectNode(id, false)}
-                onJumpToNodes={() => setActiveTab('nodes')}
-                onOpenTerminal={(nId, nName, cwd) =>
-                  handleOpenTerminal({ nodeId: nId, nodeName: nName, kind: 'host', cwd })
-                }
-                search={search}
-                refreshTick={refreshTick}
-                dark={dark}
-              />
+            {pending ? (
+              <p role="status" className="p-10 text-center text-sm text-zinc-500">正在加载数据…</p>
+            ) : unavailable ? null : needsNode ? (
+              <p className="p-10 text-center text-sm text-zinc-500">{nodes.length ? '正在选择服务器…' : '暂无服务器，请先在服务器总览中添加。'}</p>
+            ) : (
+              <>
+                {activeTab === 'nodes' && (
+                  <NodesPage
+                    initialPolicyNode={policyTarget}
+                    onPolicyOpened={() => setPolicyTarget(null)}
+                    nodes={nodes}
+                    search={search}
+                    hubVersion={hubVersion}
+                    hubCommit={hubCommit}
+                    hubBuildTime={hubBuildTime}
+                    publicUrl={publicUrl}
+                    onSelectNode={(id) => handleSelectNode(id, true)}
+                    onOpenFiles={(id) => handleOpenFiles(id)}
+                    onOpenTerminal={(n) =>
+                      handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })
+                    }
+                    onNodesChanged={() => {
+                      loadNodes()
+                      loadSnapshot(false)
+                    }}
+                  />
+                )}
+                {activeTab === 'overview' && (
+                  <OverviewPage
+                    offlineIds={offlineIds}
+                    projects={nodeSnapshot.projects}
+                    nodeMemTotals={nodeMemTotals}
+                    search={search}
+                    showNodeBadge={showNodeBadge}
+                    onSelectProject={handleSelectProject}
+                    onSelectNode={(id) => handleSelectNode(id, false)}
+                  />
+                )}
+                {activeTab === 'domains' && (
+                  <DomainsPage
+                    offlineIds={offlineIds}
+                    domains={nodeSnapshot.domains}
+                    projects={nodeSnapshot.projects}
+                    search={search}
+                    showNodeBadge={showNodeBadge}
+                    onSelectProject={handleSelectProject}
+                    onSelectNode={(id) => handleSelectNode(id, false)}
+                    onOpenDnsZone={id => navigate('dns', undefined, id)}
+                  />
+                )}
+                {activeTab === 'subhub' && (
+                  <SubHubPage nodes={nodes} search={search} refreshTick={refreshTick}
+                    onFiles={handleOpenFiles} onPolicy={(node) => { setPolicyTarget(node); navigate('nodes') }}
+                    onTerminal={(n) => handleOpenTerminal({ nodeId: n.id, nodeName: n.name, kind: 'host' })} />
+                )}
+                {activeTab === 'dns' && (
+                  <DnsPage
+                    search={search}
+                    caddyDomains={globalSnapshot.domains}
+                    projects={globalSnapshot.projects}
+                    refreshTick={refreshTick}
+                    activeZoneId={zone || null}
+                    onChangeZone={id => navigate('dns', undefined, id || undefined)}
+                    onSelectProject={handleSelectProject}
+                    onSelectNode={(id) => handleSelectNode(id, true)}
+                  />
+                )}
+                {activeTab === 'containers' && (
+                  <ContainersPage
+                    nodes={nodes}
+                    containers={nodeSnapshot.containers}
+                    projects={nodeSnapshot.projects}
+                    nodeMemTotals={nodeMemTotals}
+                    search={search}
+                    showNodeBadge={showNodeBadge}
+                    onOpenContainer={handleOpenContainer}
+                    onOpenTerminal={(c) =>
+                      handleOpenTerminal({
+                        nodeId: c.node_id || 'local',
+                        nodeName: c.node_name,
+                        kind: 'container',
+                        containerId: c.id,
+                        containerName: c.name,
+                      })
+                    }
+                    onSelectNode={(id) => handleSelectNode(id, false)}
+                  />
+                )}
+                {activeTab === 'host' && (
+                  <HostServicesPage
+                    key={selectedNodeId}
+                    nodeId={selectedNodeId}
+                    nodes={nodes}
+                    search={search}
+                    refreshTick={refreshTick}
+                  />
+                )}
+                {activeTab === 'cron' && (
+                  <CronPage
+                    key={selectedNodeId}
+                    nodeId={selectedNodeId}
+                    nodes={nodes}
+                    search={search}
+                    refreshTick={refreshTick}
+                  />
+                )}
+                {activeTab === 'files' && (
+                  <FilesPage
+                    key={selectedNodeId}
+                    nodeId={selectedNodeId}
+                    nodes={nodes}
+                    draft={draft}
+                    initialPath={filesInitialPath}
+                    onConsumedInitialPath={() => setFilesInitialPath(undefined)}
+                    onJumpToNodes={() => navigate('nodes')}
+                    onOpenTerminal={(nId, nName, cwd) =>
+                      handleOpenTerminal({ nodeId: nId, nodeName: nName, kind: 'host', cwd })
+                    }
+                    search={search}
+                    refreshTick={refreshTick}
+                    dark={dark}
+                  />
+                )}
+              </>
             )}
           </div>
         </main>
       </div>
 
-      <ServiceDrawer
+      {prompt}
+      {selectedProject && <ServiceDrawer
+        key={JSON.stringify([selectedProject.node_id, selectedProject.id])}
+        draft={draft}
+        guard={guard}
+        node={projectNode}
         project={selectedProject}
         hostMemTotal={selectedProject ? nodeMemTotals[selectedProject.node_id || 'local'] : undefined}
         initialTab={drawerTab}
@@ -528,14 +600,16 @@ export default function App() {
         onMetaSaved={handleMetaSaved}
         onOpenFiles={(nId, path) => handleOpenFiles(nId, path)}
         onOpenTerminal={handleOpenTerminal}
-      />
+      />}
 
       <SecurityModal
         open={securityOpen}
         authStatus={authStatus}
         onClose={() => setSecurityOpen(false)}
+        guard={guard}
         onLoggedOut={() => {
           setSecurityOpen(false)
+          setDrawerTarget(null)
           setTerminalTabs([])
           setActiveTerminalTabId(null)
           setTerminalOpen(false)
@@ -551,6 +625,7 @@ export default function App() {
         open={terminalOpen}
         minimized={terminalMinimized}
         nodes={nodes}
+        unavailable={!isGlobal && selectedNodeId !== 'all' ? actionUnavailable(selectedNode, 'host') : ''}
         onSelectTab={(id) => {
           setActiveTerminalTabId(id)
           setTerminalMinimized(false)

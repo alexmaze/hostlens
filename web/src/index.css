@@ -40,3 +40,46 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(113, 113, 122, 0.5);
 }
+
+@layer components {
+  .notice {
+    @apply rounded-xl border border-amber-300/60 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200;
+  }
+
+  dialog.fixed {
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    color: inherit;
+    background-color: transparent;
+  }
+  dialog.fixed::backdrop { background: transparent; }
+}
+
+@layer base {
+  button:enabled { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button:focus-visible, summary:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; }
+}
+
+/* Keep the same record actions available when the DNS table becomes cards. */
+@media (max-width: 767px) {
+  .dns-records, .dns-records tbody { display: block; }
+  .dns-records thead { display: none; }
+  .dns-records tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .6rem;
+    padding: .875rem;
+  }
+  .dns-records td { padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  .dns-records td:first-child { grid-column: 1 / 3; grid-row: 1; }
+  .dns-records td:nth-child(5) { grid-column: 3; grid-row: 1; justify-self: end; }
+  .dns-records td:nth-child(3) { grid-column: 2 / 4; max-width: none; font-size: .8125rem; }
+  .dns-records td:nth-child(4) { grid-column: 1 / 3; white-space: normal; }
+  .dns-records td[colspan] { grid-column: 1 / -1; padding: 1rem; }
+  .dns-records td:last-child button { padding: .55rem; }
+}

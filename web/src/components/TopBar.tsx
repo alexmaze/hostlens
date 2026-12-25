@@ -1,3 +1,4 @@
+import { ActionMenu } from './ActionMenu'
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
@@ -18,7 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { formatBytes, formatBytesPerSec, formatRelativeTime, formatUptime } from '../api'
-import { navigation } from '../navigation'
+import { navigation, searchHints } from '../navigation'
 import type { NavTab, NodeView } from '../types'
 
 interface TopBarProps {
@@ -63,7 +64,8 @@ export function TopBar({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const activeEl = document.activeElement as HTMLElement | null
-      if (activeEl?.closest?.('.xterm')) return
+      if (e.defaultPrevented || document.querySelector('dialog[open]') ||
+        activeEl?.closest('.xterm, .monaco-editor, textarea, [contenteditable=true]')) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         if (window.innerWidth < 1024) {
@@ -298,10 +300,12 @@ export function TopBar({
       </>
     )
 
+  useEffect(() => { setMobileSearchOpen(false) }, [activeTab])
+
   const searchExpanded = mobileSearchOpen || search.length > 0
 
   return (
-    <header className="shrink-0 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/85 dark:bg-zinc-950/85 backdrop-blur pt-[env(safe-area-inset-top)]">
+    <header className="relative z-20 shrink-0 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/85 dark:bg-zinc-950/85 backdrop-blur pt-[env(safe-area-inset-top)]">
       {/* Main header row */}
       <div className="h-14 px-3 sm:px-4 lg:px-5 flex items-center justify-between gap-2 lg:gap-4">
         {/* Mobile: Hamburger + Page / Node title */}
@@ -314,7 +318,7 @@ export function TopBar({
             <Menu className="w-5 h-5" />
           </button>
           <div className="min-w-0 leading-tight">
-            <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+            <div className="text-[13px] sm:text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
               {navigation[activeTab].label}
             </div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1">
@@ -351,11 +355,8 @@ export function TopBar({
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={
-                selectedNode
-                  ? '搜索服务、域名、端口、备注... (/)'
-                  : '全局搜索节点、服务、域名、容器... (/)'
-              }
+              placeholder={searchHints[activeTab]}
+              aria-label={searchHints[activeTab]}
               className="w-56 xl:w-64 pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500 transition-all"
             />
           </div>
@@ -386,7 +387,7 @@ export function TopBar({
             disabled={refreshing}
             title="立即刷新"
             aria-label="立即刷新"
-            className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 transition-colors cursor-pointer disabled:opacity-50"
+            className="hidden lg:block p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 lg:w-3.5 lg:h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
@@ -395,7 +396,7 @@ export function TopBar({
             onClick={onToggleDark}
             title={dark ? '切换到浅色模式' : '切换到深色模式'}
             aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
-            className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 transition-colors cursor-pointer"
+            className="hidden lg:block p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-600 dark:text-zinc-400 transition-colors cursor-pointer"
           >
             {dark ? (
               <Sun className="w-4 h-4 lg:w-3.5 lg:h-3.5" />
@@ -424,12 +425,22 @@ export function TopBar({
             </button>
           )}
 
+          <div className="lg:hidden">
+            <ActionMenu label="更多操作">
+              <button onClick={onRefresh} disabled={refreshing}><RefreshCw className="size-4" />立即刷新</button>
+              <button onClick={onToggleDark}>
+                {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                {dark ? '切换到浅色模式' : '切换到深色模式'}
+              </button>
+              {onOpenSecurity && <button onClick={onOpenSecurity}><Shield className="size-4" />账号与安全设置</button>}
+            </ActionMenu>
+          </div>
           {onOpenSecurity && (
             <button
               onClick={onOpenSecurity}
               title={authUsername ? `安全设置 (${authUsername})` : '账号与安全设置'}
               aria-label="账号与安全设置"
-              className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
+              className="hidden lg:block p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
             >
               <Shield className="w-4 h-4 lg:w-3.5 lg:h-3.5" />
             </button>
@@ -447,9 +458,8 @@ export function TopBar({
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={
-                selectedNode ? '搜索服务、域名、端口、备注...' : '全局搜索节点、服务、域名、容器...'
-              }
+              placeholder={searchHints[activeTab]}
+              aria-label={searchHints[activeTab]}
               className="w-full pl-8 pr-8 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
             />
             {search && (

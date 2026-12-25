@@ -1,3 +1,6 @@
+import { Dialog } from './Dialog'
+import { actionUnavailable } from '../nodeActions'
+import { ActionMenu } from './ActionMenu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -501,7 +504,7 @@ export function NodesPage({
                           title={n.online ? '在线' : '离线'}
                         />
                         <h2 className="font-semibold text-sm truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                          {n.name}
+                          <button className="truncate max-w-full align-middle">{n.name}</button>
                         </h2>
                         {n.is_local && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium shrink-0">
@@ -569,21 +572,17 @@ export function NodesPage({
                       <button
                         onClick={() => { setOpenPolicy(false); setEditingNode(n) }}
                         title="编辑节点信息"
-                        className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                        className="p-2 rounded-md text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       {n.online && (
                         <>
                           <button
-                            disabled={!n.is_local && !n.capabilities?.includes(n.capabilities.includes("verified_tls_v1") ? "host_terminal" : "terminal")}
+                            disabled={!!actionUnavailable(n, 'host')}
                             onClick={() => onOpenTerminal(n)}
-                            title={
-                              n.is_local || n.capabilities?.includes('terminal')
-                                ? '打开宿主机终端'
-                                : '未授权宿主机终端'
-                            }
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                            title={actionUnavailable(n, 'host') || '打开宿主机终端'}
+                            className="p-2 rounded-md text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                           >
                             <Terminal className="w-3.5 h-3.5" />
                           </button>
@@ -591,7 +590,7 @@ export function NodesPage({
                             disabled={!n.supports_file_manager}
                             onClick={() => onOpenFiles(n.id)}
                             title="浏览该节点文件"
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                            className="p-2 rounded-md text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                           </button>
@@ -650,21 +649,19 @@ export function NodesPage({
                                 <span>手动升级</span>
                               </button>
                             ))}
-                          <button
-                            onClick={() => handleRotateToken(n)}
-                            title="轮换凭据 / 重新注册"
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteNode(n)}
-                            disabled={deletingId === n.id}
-                            title="删除节点"
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <ActionMenu label={`管理节点 ${n.name}`}>
+                            <button onClick={() => handleRotateToken(n)}>
+                              <KeyRound className="size-4" />轮换凭据 / 重新注册
+                            </button>
+                            {n.enrolled && n.online && (
+                              <button className="text-rose-600" onClick={() => handleRotateToken(n, true)}>
+                                <ShieldCheck className="size-4" />紧急撤销
+                              </button>
+                            )}
+                            <button className="text-rose-600" onClick={() => handleDeleteNode(n)} disabled={deletingId === n.id}>
+                              <Trash2 className="size-4" />删除节点
+                            </button>
+                          </ActionMenu>
                         </>
                       )}
                     </div>
@@ -679,7 +676,6 @@ export function NodesPage({
                       setEditingNode(n)
                     }}>权限策略 · {n.capabilities?.includes('host_terminal') ? '宿主机终端已授权' : n.capabilities?.includes('verified_tls_v1') ? '受本地策略限制' : '权限未验证'}</button>
                     <span>{n.rotated_at ? '凭据更新 ' + formatRelativeTime(n.rotated_at) : n.enrolled ? '旧凭据' : '待注册'}</span>
-                    {n.enrolled && n.online && <button className="text-rose-600" onClick={e => {e.stopPropagation(); void handleRotateToken(n, true)}}>紧急撤销</button>}
                   </div>}
 
                   {/* Hub Upgrade Status Banner */}
@@ -1074,7 +1070,7 @@ function AddNodeModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <Dialog aria-label="添加服务器" onDismiss={() => !submitting && onClose()} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -1165,7 +1161,7 @@ function AddNodeModal({
           </div>
         </form>
       </div>
-    </div>
+    </Dialog>
   )
 }
 
@@ -1185,7 +1181,9 @@ function EditNodeModal({
   const [policyBusy, setPolicyBusy] = useState(false)
   const canLeavePolicy = () => !policyBusy && (!policyDirty || window.confirm('要放弃未保存的权限策略修改吗？'))
   const close = () => {
-    if (!savingConfig && canLeavePolicy()) onClose()
+    if (savingConfig || savingInfo || !canLeavePolicy()) return
+    if (isDirty && !window.confirm('放弃未保存的配置修改吗？')) return
+    onClose()
   }
   const switchTab = (next: typeof tab) => {
     if (next === tab || !canLeavePolicy()) return
@@ -1370,7 +1368,7 @@ function EditNodeModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <Dialog aria-label="编辑节点" onDismiss={() => close()} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
         onClick={close}
@@ -1582,7 +1580,7 @@ function EditNodeModal({
           </form>
         )}
       </div>
-    </div>
+    </Dialog>
   )
 }
 
@@ -1614,7 +1612,7 @@ function InstallCommandModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <Dialog aria-label="安装信息" onDismiss={() => onClose()} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -1678,7 +1676,7 @@ function InstallCommandModal({
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   )
 }
 
@@ -1703,7 +1701,7 @@ function LegacyUpgradeModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <Dialog aria-label="手动升级" onDismiss={() => onClose()} className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -1750,6 +1748,6 @@ function LegacyUpgradeModal({
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   )
 }

@@ -29,3 +29,17 @@ export const navigation: Record<NavTab, { scope: NavScope; label: string; icon: 
 const tabs = Object.keys(navigation) as NavTab[]
 export const globalTabs = tabs.filter((tab) => navigation[tab].scope === 'global')
 export const nodeTabs = tabs.filter((tab) => navigation[tab].scope === 'node')
+
+export const singleNodeTab = (tab: NavTab) => tab === 'host' || tab === 'cron' || tab === 'files'
+
+export const searchHints: Record<NavTab, string> = {
+  nodes: '搜索服务器、分组、标签',
+  overview: '搜索项目、容器、备注',
+  domains: '搜索域名、上游、项目',
+  dns: '搜索域名或解析记录',
+  subhub: '搜索订阅、设备或节点',
+  containers: '搜索容器、镜像、端口',
+  host: '搜索进程、服务或端口',
+  cron: '搜索任务、命令或用户',
+  files: '搜索当前目录',
+}

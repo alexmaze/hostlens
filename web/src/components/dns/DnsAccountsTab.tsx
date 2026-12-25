@@ -1,3 +1,4 @@
+import { Dialog } from '../Dialog'
 import { useCallback, useEffect, useState } from 'react'
 import {
   CheckCircle2,
@@ -259,7 +260,7 @@ export function DnsAccountsTab({ accounts, globalReadonly, onChanged }: DnsAccou
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="云账号" onDismiss={() => !saving && setModalOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">{editing ? '编辑云账号' : '添加云账号'}</h3>
@@ -368,13 +369,14 @@ export function DnsAccountsTab({ accounts, globalReadonly, onChanged }: DnsAccou
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )
 }
 
-export function DnsAuditTab() {
+export function DnsAuditTab({ refreshTick }: { refreshTick: number }) {
+  const [failed, setFailed] = useState(false)
   const [items, setItems] = useState<DnsAuditEntry[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -385,10 +387,11 @@ export function DnsAuditTab() {
     setLoading(true)
     try {
       const res = await dnsApi.listAudit({ page: p, pageSize: 30 })
+      setFailed(false)
       setItems(res.items || [])
       setTotal(res.total || 0)
     } catch {
-      // ignore
+      setFailed(true)
     } finally {
       setLoading(false)
     }
@@ -396,7 +399,7 @@ export function DnsAuditTab() {
 
   useEffect(() => {
     load(page)
-  }, [load, page])
+  }, [load, page, refreshTick])
 
   const actionLabel = (action: string) => {
     switch (action) {
@@ -425,14 +428,14 @@ export function DnsAuditTab() {
         <button
           type="button"
           onClick={() => load(page)}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs cursor-pointer"
+          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           刷新
         </button>
       </div>
 
-      {items.length === 0 ? (
+      {failed ? <p className="notice">变更记录加载失败，请刷新重试</p> : items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
           暂无变更记录
         </div>

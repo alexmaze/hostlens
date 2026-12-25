@@ -1,3 +1,4 @@
+import { actionUnavailable } from '../nodeActions'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   ArrowRight,
@@ -411,7 +412,7 @@ export function XrayPanel(props: Props) {
                       <FolderOpen size={14} />
                       配置目录
                     </button>
-                    <button className={base} disabled={!n.online} onClick={() => onTerminal(n)}>
+                    <button className={base} disabled={!!actionUnavailable(n, 'host')} title={actionUnavailable(n, 'host')} onClick={() => onTerminal(n)}>
                       <Terminal size={14} />
                       终端
                     </button>

@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog'
 import { useEffect, useState, type FormEvent } from 'react'
 import QRCode from 'qrcode'
 import {
@@ -21,6 +22,7 @@ interface SecurityModalProps {
   open: boolean
   authStatus: AuthStatus
   onClose: () => void
+  guard: (leave: () => void) => void
   onLoggedOut: () => void
   onAuthStatusChanged: () => Promise<void>
 }
@@ -51,7 +53,7 @@ export function SecurityModal({
   open,
   authStatus,
   onClose,
-  onLoggedOut,
+  onLoggedOut, guard,
   onAuthStatusChanged,
 }: SecurityModalProps) {
   const [tab, setTab] = useState<SecurityTab>('sessions')
@@ -83,34 +85,28 @@ export function SecurityModal({
   const [submittingTotp, setSubmittingTotp] = useState(false)
   const [copiedCodes, setCopiedCodes] = useState(false)
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
+  const [loadError, setLoadError] = useState('')
   const loadSessions = async () => {
+    setLoadError('')
     setLoadingSessions(true)
     try {
       const res = await api.authListSessions()
       setSessions(res.sessions || [])
     } catch {
-      // ignore
+      setLoadError('操作失败，请重试')
     } finally {
       setLoadingSessions(false)
     }
   }
 
   const loadAudit = async () => {
+    setLoadError('')
     setLoadingAudit(true)
     try {
       const res = await api.authAudit(100)
       setEvents(res.events || [])
     } catch {
-      // ignore
+      setLoadError('操作失败，请重试')
     } finally {
       setLoadingAudit(false)
     }
@@ -118,6 +114,7 @@ export function SecurityModal({
 
   useEffect(() => {
     if (!open) return
+    setLoadError('')
     if (tab === 'sessions') loadSessions()
     if (tab === 'audit') loadAudit()
   }, [open, tab])
@@ -133,7 +130,7 @@ export function SecurityModal({
         await loadSessions()
       }
     } catch {
-      // ignore
+      setLoadError('操作失败，请重试')
     }
   }
 
@@ -142,7 +139,7 @@ export function SecurityModal({
       await api.authRevokeOtherSessions()
       await loadSessions()
     } catch {
-      // ignore
+      setLoadError('操作失败，请重试')
     }
   }
 
@@ -247,10 +244,10 @@ export function SecurityModal({
   ]
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-[2px]">
+    <Dialog aria-label="账号与安全设置" onDismiss={() => onClose()} className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-[2px]">
       <div className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-indigo-600/10 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
               <Shield className="w-4 h-4" />
@@ -263,12 +260,16 @@ export function SecurityModal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center whitespace-nowrap ml-auto gap-2">
             <button
-              onClick={async () => {
-                await api.authLogout()
-                onLoggedOut()
-              }}
+              onClick={() => guard(async () => {
+                try {
+                  await api.authLogout()
+                  onLoggedOut()
+                } catch {
+                  setLoadError('退出登录失败，请重试')
+                }
+              })}
               className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -284,8 +285,9 @@ export function SecurityModal({
           </div>
         </div>
 
+        {loadError && <p role="alert" className="notice">{loadError}</p>}
         {/* Tabs */}
-        <div className="px-4 pt-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="px-3 pt-2 border-b border-zinc-200 dark:border-zinc-800 grid grid-cols-2 sm:flex items-center gap-1">
           {tabs.map((t) => {
             const Icon = t.icon
             const active = tab === t.id
@@ -317,7 +319,7 @@ export function SecurityModal({
                 <div className="flex items-center gap-2">
                   <button
                     onClick={loadSessions}
-                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs flex items-center gap-1 cursor-pointer"
+                    className="shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs flex items-center gap-1 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingSessions ? 'animate-spin' : ''}`} />
                     <span>刷新</span>
@@ -613,7 +615,7 @@ export function SecurityModal({
                 </p>
                 <button
                   onClick={loadAudit}
-                  className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs flex items-center gap-1 cursor-pointer"
+                  className="shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingAudit ? 'animate-spin' : ''}`} />
                   <span>刷新</span>
@@ -660,6 +662,6 @@ export function SecurityModal({
           )}
         </div>
       </div>
-    </div>
+    </Dialog>
   )
 }

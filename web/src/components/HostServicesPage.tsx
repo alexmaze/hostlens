@@ -6,7 +6,6 @@ import type { HostServicesData, NodeView } from '../types'
 interface HostServicesPageProps {
   nodeId: string
   nodes: NodeView[]
-  onSelectNode: (id: string) => void
   search: string
   refreshTick: number
 }
@@ -14,18 +13,12 @@ interface HostServicesPageProps {
 export function HostServicesPage({
   nodeId,
   nodes,
-  onSelectNode,
   search,
   refreshTick,
 }: HostServicesPageProps) {
-  const effectiveNodeId = useMemo(() => {
-    if (nodeId !== 'all') return nodeId
-    return nodes.find((n) => n.online)?.id || nodes[0]?.id || 'local'
-  }, [nodeId, nodes])
-
   const effectiveNode = useMemo(
-    () => nodes.find((n) => n.id === effectiveNodeId) || null,
-    [nodes, effectiveNodeId]
+    () => nodes.find((n) => n.id === nodeId) || null,
+    [nodes, nodeId]
   )
 
   const [data, setData] = useState<HostServicesData | null>(null)
@@ -68,21 +61,29 @@ export function HostServicesPage({
   const hostMemTotal = effectiveNode?.host?.mem_total_bytes
 
   useEffect(() => {
-    if (!effectiveNodeId) return
+    let current = true
+    if (!effectiveNode?.online) {
+      setData(null)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     api
-      .getNodeHostServices(effectiveNodeId)
+      .getNodeHostServices(nodeId)
       .then((res) => {
+        if (!current) return
         setData(res)
         setError('')
       })
       .catch((err) => {
+        if (!current) return
         setData(null)
         setError(String(err))
       })
-      .finally(() => setLoading(false))
-  }, [effectiveNodeId, refreshTick])
+      .finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [nodeId, effectiveNode?.online, refreshTick])
 
   const q = search.trim().toLowerCase()
 
@@ -133,6 +134,10 @@ export function HostServicesPage({
     return list.filter((p) => `${p.name} ${p.script || ''} ${p.cwd || ''}`.toLowerCase().includes(q))
   }, [data, q])
 
+  if (!effectiveNode?.online) return <p className="notice">「{effectiveNode?.name}」已离线，请在节点资源中切换服务器。</p>
+  if (error) return <p className="notice" role="alert">{error}，请点击顶部刷新重试。</p>
+  if (loading && !data) return <p className="p-8 text-center text-xs">正在加载…</p>
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -151,20 +156,7 @@ export function HostServicesPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {nodeId === 'all' && nodes.length > 1 && (
-            <select
-              value={effectiveNodeId}
-              onChange={(e) => onSelectNode(e.target.value)}
-              className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs cursor-pointer"
-            >
-              {nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.online ? '● ' : '○ '}
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          )}
+
           <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs max-w-full overflow-x-auto no-scrollbar">
           {(
             [
@@ -190,13 +182,7 @@ export function HostServicesPage({
         </div>
       </div>
 
-      {error ? (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-6 text-center text-xs text-rose-600 dark:text-rose-400">
-          {error}
-        </div>
-      ) : loading && !data ? (
-        <div className="p-8 text-center text-xs text-zinc-500">采集宿主机服务信息中...</div>
-      ) : subTab === 'ports' ? (
+      {subTab === 'ports' ? (
         <div className="space-y-3">
           {/* Mobile Sort Bar */}
           <div className="flex md:hidden items-center gap-1.5 text-xs">
@@ -313,6 +299,7 @@ export function HostServicesPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                {!ports.length && <tr><td colSpan={6} className="p-8 text-center text-zinc-500">没有匹配的监听端口</td></tr>}
                 {ports.map((p, idx) => (
                   <tr key={idx} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
                     <td className="py-2.5 px-4 font-mono font-semibold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
@@ -486,7 +473,8 @@ export function HostServicesPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-                  {systemd.map((s) => (
+                  {!systemd.length && <tr><td colSpan={6} className="p-8 text-center text-zinc-500">没有匹配的systemd 服务</td></tr>}
+                {systemd.map((s) => (
                     <tr key={s.name} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
                       <td className="py-2.5 px-4 font-mono font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
                         {s.name}
@@ -527,7 +515,7 @@ export function HostServicesPage({
         </div>
       ) : pm2.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500">
-          未检测到 PM2 或当前没有运行中的 PM2 进程
+          {q ? '没有匹配的 PM2 进程' : '未检测到 PM2 或当前没有运行中的 PM2 进程'}
         </div>
       ) : (
         <>

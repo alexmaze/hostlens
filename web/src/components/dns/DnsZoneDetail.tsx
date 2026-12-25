@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Dialog } from '../Dialog'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -42,6 +43,7 @@ import type { DomainRoute, ProjectSummary } from '../../types'
 import { RecordValueCombobox, type ComboboxOption } from './RecordValueCombobox'
 
 interface DnsZoneDetailProps {
+  refreshTick: number
   zoneId: string
   allZones: DnsZone[]
   caddyDomains: DomainRoute[]
@@ -56,7 +58,7 @@ interface DnsZoneDetailProps {
 const DEFAULT_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA']
 
 export function DnsZoneDetail({
-  zoneId,
+  zoneId, refreshTick,
   allZones,
   caddyDomains,
   projects,
@@ -108,17 +110,21 @@ export function DnsZoneDetail({
   const [dependents, setDependents] = useState<DnsRecord[]>([])
   const [forceDelete, setForceDelete] = useState(false)
 
+  const lastRequest = useRef(0)
   const load = useCallback(
     async (refresh = false) => {
+      const request = ++lastRequest.current
       setLoading(true)
       setError('')
       try {
         const res = await dnsApi.getZoneRecords(zoneId, refresh)
+        if (request !== lastRequest.current) return
+        if (!res?.zone || !Array.isArray(res.records)) throw new Error('解析记录响应不完整，请重试')
         setData(res)
       } catch (err) {
-        setError(err instanceof Error ? err.message : '加载解析记录失败')
+        if (request === lastRequest.current) setError(err instanceof Error ? err.message : '加载解析记录失败')
       } finally {
-        setLoading(false)
+        if (request === lastRequest.current) setLoading(false)
       }
     },
     [zoneId]
@@ -136,7 +142,7 @@ export function DnsZoneDetail({
         if (t && t.length > 0) setRecordTypes(t)
       })
       .catch(() => {})
-  }, [zoneId, load])
+  }, [zoneId, load, refreshTick])
 
   // Caddy reverse proxy lookup by domain
   const caddyByDomain = useMemo(() => {
@@ -616,7 +622,7 @@ export function DnsZoneDetail({
       {/* Table View */}
       {viewMode === 'table' ? (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="dns-records w-full text-left text-xs">
             <thead className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/80 text-zinc-500">
               <tr>
                 <th className="py-2.5 px-3 font-medium">主机记录 / 域名</th>
@@ -666,8 +672,12 @@ export function DnsZoneDetail({
                       </span>
                     </td>
                     <td className="py-2.5 px-3 max-w-xs">
-                      <div className="font-mono break-all text-zinc-800 dark:text-zinc-200">
-                        {rec.value}
+                      <div className="flex items-start gap-2">
+                        <span className="min-w-0 font-mono break-all text-zinc-800 dark:text-zinc-200">{rec.value}</span>
+                        <button title="复制记录值" className="shrink-0 text-zinc-500"
+                          onClick={() => navigator.clipboard?.writeText(rec.value)}>
+                          <Copy className="size-3.5" />
+                        </button>
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                         {rec.host && (
@@ -811,7 +821,7 @@ export function DnsZoneDetail({
 
       {/* Record Create/Edit Modal */}
       {editorOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="解析记录" onDismiss={() => !saving && setEditorOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">{editingRec ? '编辑解析记录' : '新增解析记录'}</h3>
@@ -998,12 +1008,12 @@ export function DnsZoneDetail({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Delete Modal */}
       {deletingRec && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Dialog aria-label="删除记录" onDismiss={() => setDeletingRec(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl p-4 space-y-3 text-xs">
             <h3 className="text-sm font-semibold text-rose-600 dark:text-rose-400">确认删除解析记录</h3>
             <p className="text-zinc-600 dark:text-zinc-300">
@@ -1048,7 +1058,7 @@ export function DnsZoneDetail({
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

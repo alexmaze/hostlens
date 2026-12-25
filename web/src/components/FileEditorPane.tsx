@@ -208,6 +208,7 @@ interface FileEditorPaneProps {
   onLoadTabContent: (path: string, mode: 'full' | 'head' | 'tail') => void
   onAllowMedia: (path: string) => void
   onChangeContent: (path: string, value: string) => void
+  onSavingChange: (busy: boolean) => void
   onMarkSaved: (path: string, savedContent: string) => void
   onSaved: () => void
 }
@@ -224,7 +225,7 @@ export function FileEditorPane({
   onLoadTabContent,
   onAllowMedia,
   onChangeContent,
-  onMarkSaved,
+  onMarkSaved, onSavingChange,
   onSaved,
 }: FileEditorPaneProps) {
   const activeTab = tabs.find((t) => t.entry.path === activePath) || tabs[0] || null
@@ -281,6 +282,7 @@ export function FileEditorPane({
     if (!activeTab || !canSave || saving) return
     const latest = editorRef.current ? editorRef.current.getValue() : activeTab.content
     setSaving(true)
+    onSavingChange(true)
     setSaveError('')
     setSaveNotice('')
     try {
@@ -293,8 +295,9 @@ export function FileEditorPane({
       setSaveError(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
+      onSavingChange(false)
     }
-  }, [activeTab, canSave, nodeId, onMarkSaved, onSaved, saving])
+  }, [activeTab, canSave, nodeId, onMarkSaved, onSaved, onSavingChange, saving])
 
   saveFnRef.current = handleSave
 

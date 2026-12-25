@@ -1,9 +1,12 @@
+import { actionUnavailable } from '../nodeActions'
+import type { NodeView } from '../types'
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, FileText, ScrollText, Server, Terminal } from 'lucide-react'
 import { formatBytes, formatCPU, formatMemTooltip } from '../api'
 import type { ContainerInfo, ProjectSummary } from '../types'
 
 interface ContainersPageProps {
+  nodes: NodeView[]
   containers: ContainerInfo[]
   projects: ProjectSummary[]
   nodeMemTotals?: Record<string, number>
@@ -18,7 +21,7 @@ type SortField = 'default' | 'memory' | 'cpu'
 type SortDir = 'desc' | 'asc'
 
 export function ContainersPage({
-  containers,
+  nodes, containers,
   projects,
   nodeMemTotals = {},
   search,
@@ -40,6 +43,7 @@ export function ContainersPage({
       setSortField('default')
     }
   }
+  const nodeMap = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes])
   const projectByContainer = useMemo(() => {
     const m = new Map<string, ProjectSummary>()
     for (const p of projects) {
@@ -93,18 +97,18 @@ export function ContainersPage({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">全部容器</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            共 {containers.length} 个容器（运行中{' '}
+            {search && `匹配 ${filtered.length} 个 · `}共 {containers.length} 个容器（运行中{' '}
             {containers.filter((c) => c.state === 'running').length} 个）
           </p>
         </div>
 
         {/* Mobile Sort Controls */}
-        <div className="flex md:hidden items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs">
+        <div className="flex @min-[66rem]:hidden items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs">
           <button
             type="button"
             onClick={() => toggleSort('memory')}
@@ -133,15 +137,18 @@ export function ContainersPage({
       </div>
 
       {/* Mobile Card List */}
-      <div className="md:hidden space-y-2.5">
+      <div className="@min-[66rem]:hidden space-y-2.5">
         {filtered.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-            没有匹配的容器
+            {search ? '没有匹配的容器' : '暂无容器'}
           </div>
         ) : (
           filtered.map((c) => {
             const cKey = `${c.node_id || 'local'}::${c.id}`
             const proj = projectByContainer.get(cKey)
+            const node = nodeMap.get(c.node_id || 'local')
+            const terminalReason = actionUnavailable(node, 'container')
+            const logReason = actionUnavailable(node, 'logs')
             return (
               <div
                 key={cKey}
@@ -152,7 +159,7 @@ export function ContainersPage({
                     <div className="flex items-center gap-1.5">
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
-                          c.state === 'running' ? 'bg-emerald-500' : 'bg-zinc-400'
+                          node?.online && c.state === 'running' ? 'bg-emerald-500' : 'bg-zinc-400'
                         }`}
                       />
                       <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 truncate">
@@ -160,7 +167,7 @@ export function ContainersPage({
                       </span>
                     </div>
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span>{c.status}</span>
+                      <span>{node?.online ? c.status : '离线 · 缓存'}</span>
                       <span className="font-mono text-[10px] text-zinc-400">{c.short_id}</span>
                       {c.restart_count > 0 && (
                         <span className="text-amber-600 dark:text-amber-400">
@@ -227,7 +234,7 @@ export function ContainersPage({
                   <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/70 flex items-center gap-2">
                     {onOpenTerminal && c.state === 'running' && (
                       <button
-                        onClick={() => onOpenTerminal(c)}
+                        disabled={!!terminalReason} title={terminalReason || '打开容器交互终端'} onClick={() => onOpenTerminal(c)}
                         className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 cursor-pointer"
                       >
                         <Terminal className="w-3.5 h-3.5 shrink-0" />
@@ -237,7 +244,7 @@ export function ContainersPage({
                     {proj && (
                       <>
                         <button
-                          onClick={() => onOpenContainer(proj, c.id, 'logs')}
+                          disabled={!!logReason} title={logReason || '查看日志'} onClick={() => onOpenContainer(proj, c.id, 'logs')}
                           className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 cursor-pointer"
                         >
                           <ScrollText className="w-3.5 h-3.5 shrink-0" />
@@ -261,7 +268,7 @@ export function ContainersPage({
       </div>
 
       {/* Desktop Table */}
-      <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
+      <div className="hidden @min-[66rem]:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
@@ -296,9 +303,13 @@ export function ContainersPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+              {!filtered.length && <tr><td colSpan={9} className="p-8 text-center text-zinc-500">{search ? '没有匹配的容器' : '暂无容器'}</td></tr>}
               {filtered.map((c) => {
                 const cKey = `${c.node_id || 'local'}::${c.id}`
                 const proj = projectByContainer.get(cKey)
+                const node = nodeMap.get(c.node_id || 'local')
+                const terminalReason = actionUnavailable(node, 'container')
+                const logReason = actionUnavailable(node, 'logs')
                 return (
                   <tr
                     key={cKey}
@@ -324,10 +335,10 @@ export function ContainersPage({
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            c.state === 'running' ? 'bg-emerald-500' : 'bg-zinc-400'
+                            node?.online && c.state === 'running' ? 'bg-emerald-500' : 'bg-zinc-400'
                           }`}
                         />
-                        <span className="text-zinc-700 dark:text-zinc-300">{c.status}</span>
+                        <span className="text-zinc-700 dark:text-zinc-300">{node?.online ? c.status : '离线 · 缓存'}</span>
                       </div>
                       {c.restart_count > 0 && (
                         <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
@@ -377,8 +388,8 @@ export function ContainersPage({
                         <div className="inline-flex items-center gap-1.5">
                           {onOpenTerminal && c.state === 'running' && (
                             <button
-                              onClick={() => onOpenTerminal(c)}
-                              title="打开容器交互终端 (docker exec)"
+                              disabled={!!terminalReason} title={terminalReason || '打开容器交互终端'} onClick={() => onOpenTerminal(c)}
+
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
                             >
                               <Terminal className="w-3 h-3 shrink-0" />
@@ -388,7 +399,7 @@ export function ContainersPage({
                           {proj && (
                             <>
                               <button
-                                onClick={() => onOpenContainer(proj, c.id, 'logs')}
+                                disabled={!!logReason} title={logReason || '查看日志'} onClick={() => onOpenContainer(proj, c.id, 'logs')}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 cursor-pointer whitespace-nowrap"
                               >
                                 <ScrollText className="w-3 h-3 shrink-0" />

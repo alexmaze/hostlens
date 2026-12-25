@@ -1,3 +1,6 @@
+import { Dialog } from './Dialog'
+import { useDraft, type DraftRef } from './DraftGuard'
+import { actionUnavailable } from '../nodeActions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -50,7 +53,7 @@ interface FilesPageProps {
   nodes: NodeView[]
   initialPath?: string
   onConsumedInitialPath?: () => void
-  onSelectNode: (nodeId: string) => void
+  draft: DraftRef
   onJumpToNodes: () => void
   onOpenTerminal?: (nodeId: string, nodeName: string, cwd: string) => void
   search: string
@@ -201,27 +204,28 @@ export function FilesPage({
   nodes,
   initialPath,
   onConsumedInitialPath,
-  onSelectNode,
+  draft,
   onJumpToNodes,
   onOpenTerminal,
   search,
   refreshTick,
   dark,
 }: FilesPageProps) {
-  const effectiveNode = useMemo(() => {
-    if (nodeId !== 'all') {
-      return nodes.find((n) => n.id === nodeId) || null
-    }
-    return nodes.find((n) => n.is_local) || nodes.find((n) => n.online) || nodes[0] || null
-  }, [nodeId, nodes])
-
+  const effectiveNode = nodes.find(n => n.id === nodeId)
+  const terminalReason = actionUnavailable(effectiveNode, 'host')
   const activeNodeId = effectiveNode?.id || ''
   const readOnly = !effectiveNode?.is_local && !!effectiveNode?.capabilities?.includes('verified_tls_v1') && !effectiveNode.capabilities.includes('file_write')
 
-  const [currentPath, setCurrentPath] = useState<string>('')
+  const [currentPath, setCurrentPath] = useState(initialPath || '')
+  const [savingFile, setSavingFile] = useState(false)
+  const [treeVisible, setTreeVisible] = useState(true)
+  const directoryRequest = useRef(0)
+  const pathRef = useRef(currentPath)
+  pathRef.current = currentPath
   const [editingPath, setEditingPath] = useState(false)
   const [pathInput, setPathInput] = useState('')
-  const [listRes, setListRes] = useState<FileListResult | null>(null)
+  const [listing, setListRes] = useState<FileListResult | null>(null)
+  const listRes = listing?.path === currentPath ? listing : null
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
@@ -246,6 +250,18 @@ export function FilesPage({
   const [mobileTreeOpen, setMobileTreeOpen] = useState(false)
   const [mobileActionEntry, setMobileActionEntry] = useState<FileEntry | null>(null)
 
+  useEffect(() => {
+    if (!mobileTreeOpen && !mobileActionEntry) return
+    // A hidden modal still makes the rest of the page inert.
+    const closeHiddenDialogs = () => {
+      if (window.matchMedia('(min-width: 80rem)').matches) setMobileTreeOpen(false)
+      if (window.matchMedia('(min-width: 48rem)').matches) setMobileActionEntry(null)
+    }
+    window.addEventListener('resize', closeHiddenDialogs)
+    return () => window.removeEventListener('resize', closeHiddenDialogs)
+  }, [mobileTreeOpen, mobileActionEntry])
+
+
   const [dragOver, setDragOver] = useState(false)
   const [uploads, setUploads] = useState<UploadTask[]>([])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -268,25 +284,6 @@ export function FilesPage({
       onConsumedInitialPath?.()
     }
   }, [initialPath, onConsumedInitialPath])
-
-  // Reset state when switching nodes (unless an initialPath was just provided)
-  const prevNodeRef = useRef<string>(activeNodeId)
-  useEffect(() => {
-    if (prevNodeRef.current && prevNodeRef.current !== activeNodeId) {
-      if (!initialPath) {
-        setTreeRoot('')
-        setCurrentPath('')
-      }
-      setTreeCache({})
-      setExpandedDirs(new Set())
-      setLoadingDirs(new Set())
-      setSelectedPaths(new Set())
-      setOpenTabs([])
-      setActiveTabPath('')
-      setRightMode('table')
-    }
-    prevNodeRef.current = activeNodeId
-  }, [activeNodeId, initialPath])
 
   // Resizable split sidebar drag handling
   useEffect(() => {
@@ -474,7 +471,8 @@ export function FilesPage({
 
   const loadDirectory = useCallback(
     async (targetPath?: string) => {
-      if (!activeNodeId || !effectiveNode) return
+      if (!activeNodeId || !effectiveNode || currentPath !== pathRef.current) return
+      const request = ++directoryRequest.current
       if (!effectiveNode.online || !effectiveNode.supports_file_manager) {
         setListRes(null)
         return
@@ -484,6 +482,7 @@ export function FilesPage({
       setError('')
       try {
         const res = await api.filesList(activeNodeId, p)
+        if (request !== directoryRequest.current || pathRef.current !== p) return
         setListRes(res)
         setCurrentPath(res.path)
         setPathInput(res.path)
@@ -491,18 +490,24 @@ export function FilesPage({
         setTreeRoot((prev) => (prev ? prev : res.path))
         setSelectedPaths(new Set())
       } catch (e: unknown) {
+        if (request !== directoryRequest.current) return
+        setListRes(null)
         setError(e instanceof Error ? e.message : String(e))
       } finally {
-        setLoading(false)
+        if (request === directoryRequest.current) setLoading(false)
       }
     },
     [activeNodeId, currentPath, effectiveNode]
   )
 
   useEffect(() => {
+    setSelectedPaths(new Set())
     loadDirectory(currentPath)
-  }, [activeNodeId, currentPath, refreshTick]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { directoryRequest.current++ }
+  }, [activeNodeId, currentPath, refreshTick, effectiveNode?.online, effectiveNode?.supports_file_manager]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const emptyLabel = error ? '目录加载失败' : search.trim() ? '没有匹配的文件或文件夹'
+    : listRes?.entries.length ? '文件已被隐藏' : '当前目录为空'
   const visibleEntries = useMemo(() => {
     const raw = listRes?.entries || []
     const q = search.trim().toLowerCase()
@@ -535,6 +540,19 @@ export function FilesPage({
     () => new Set(openTabs.filter((t) => t.content !== t.savedContent).map((t) => t.entry.path)),
     [openTabs]
   )
+
+  useDraft(draft, dirtyPaths.size || savingFile ? {
+    busy: savingFile,
+    label: `「${effectiveNode?.name}」有 ${dirtyPaths.size} 个文件尚未保存`,
+    save: async () => {
+      if (readOnly || !effectiveNode?.online) throw new Error('节点离线或没有写入权限，无法保存')
+      for (const tab of openTabs) {
+        if (!dirtyPaths.has(tab.entry.path)) continue
+        await api.filesWrite(activeNodeId, tab.entry.path, tab.content)
+        setOpenTabs(prev => prev.map(t => t.entry.path === tab.entry.path ? { ...t, savedContent: tab.content } : t))
+      }
+    },
+  } : null)
 
   const allSelected =
     visibleEntries.length > 0 && visibleEntries.every((e) => selectedPaths.has(e.path))
@@ -582,7 +600,7 @@ export function FilesPage({
   // Upload runner (uploads sequentially with 2 concurrent workers for stability)
   const startUploads = useCallback(
     async (items: { file: File; relPath: string }[]) => {
-      if (readOnly || !activeNodeId || !currentPath || items.length === 0) return
+      if (readOnly || loading || error || !listRes || !activeNodeId || !currentPath || items.length === 0) return
       const newTasks: UploadTask[] = items.map((it, idx) => ({
         id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         relPath: it.relPath,
@@ -639,7 +657,7 @@ export function FilesPage({
         loadDirectory(currentPath)
       }
     },
-    [activeNodeId, currentPath, loadDirectory, readOnly]
+    [activeNodeId, currentPath, loadDirectory, readOnly, listRes, loading, error]
   )
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -813,19 +831,7 @@ export function FilesPage({
 
           <div className="flex items-center gap-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2.5 py-1.5">
             <HardDrive className="w-3.5 h-3.5 text-zinc-400" />
-            <select
-              value={activeNodeId}
-              onChange={(e) => onSelectNode(e.target.value)}
-              className="text-xs font-medium bg-transparent focus:outline-none cursor-pointer"
-            >
-              {nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.online ? '● ' : '○ '}
-                  {n.name}
-                  {n.is_local ? ' (本机)' : ''}
-                </option>
-              ))}
-            </select>
+            <span className="text-xs font-medium">{effectiveNode?.name}</span>
           </div>
         </div>
       </div>
@@ -839,7 +845,7 @@ export function FilesPage({
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-8 text-center space-y-2">
           <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto" />
           <div className="text-sm font-medium">节点「{effectiveNode.name}」当前离线</div>
-          <div className="text-xs text-zinc-500">请等待节点重新上线，或在右上角切换至其他在线节点。</div>
+          <div className="text-xs text-zinc-500">请等待节点重新上线，或在「节点资源」中切换至其他在线节点。</div>
         </div>
       ) : !effectiveNode.supports_file_manager ? (
         <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-8 text-center space-y-3">
@@ -864,10 +870,15 @@ export function FilesPage({
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-3 space-y-2.5">
             {/* Row 1: Tree Toggle (mobile) + Up + Breadcrumb / Editable Path + Refresh */}
             <div className="flex items-center gap-1.5 sm:gap-2">
+              <button className="hidden xl:block rounded-lg border border-zinc-200 p-1.5 dark:border-zinc-800"
+                onClick={() => setTreeVisible(v => !v)} aria-expanded={treeVisible}
+                title={treeVisible ? '收起目录树' : '展开目录树'}>
+                <FolderTree className="size-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setMobileTreeOpen(true)}
-                className="lg:hidden p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                className="xl:hidden p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                 title="打开目录树"
                 aria-label="打开目录树"
               >
@@ -988,29 +999,30 @@ export function FilesPage({
                 )}
                 {onOpenTerminal && effectiveNode && (
                   <button
+                    disabled={!!terminalReason || !listRes}
                     onClick={() => onOpenTerminal(effectiveNode.id, effectiveNode.name, currentPath)}
-                    title={`在 ${currentPath} 打开宿主机终端`}
+                    title={terminalReason || `在 ${currentPath} 打开宿主机终端`}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 cursor-pointer"
                   >
                     <Terminal className="w-3.5 h-3.5" />
                     在此处打开终端
                   </button>
                 )}
-                <button disabled={readOnly}
+                <button disabled={readOnly || !listRes || loading}
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   上传文件
                 </button>
-                <button disabled={readOnly}
+                <button disabled={readOnly || !listRes || loading}
                   onClick={() => folderInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
                   <FolderUp className="w-3.5 h-3.5" />
                   上传文件夹
                 </button>
-                <button disabled={readOnly}
+                <button disabled={readOnly || !listRes || loading}
                   onClick={() => {
                     setModalError('')
                     setModal({ kind: 'mkdir', name: '' })
@@ -1020,7 +1032,7 @@ export function FilesPage({
                   <FolderPlus className="w-3.5 h-3.5" />
                   新建文件夹
                 </button>
-                <button disabled={readOnly}
+                <button disabled={readOnly || !listRes || loading}
                   onClick={() => {
                     setModalError('')
                     setModal({ kind: 'touch', name: '' })
@@ -1075,7 +1087,7 @@ export function FilesPage({
                     <Archive className="w-3.5 h-3.5" />
                     .tar.gz
                   </button>
-                  <button disabled={readOnly}
+                  <button disabled={readOnly || !listRes || loading}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'move', entries: selectedEntries, destDir: currentPath })
@@ -1085,7 +1097,7 @@ export function FilesPage({
                     <FolderInput className="w-3.5 h-3.5" />
                     移动
                   </button>
-                  <button disabled={readOnly}
+                  <button disabled={readOnly || !listRes || loading}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'copy', entries: selectedEntries, destDir: currentPath })
@@ -1095,7 +1107,7 @@ export function FilesPage({
                     <Copy className="w-3.5 h-3.5" />
                     复制
                   </button>
-                  <button disabled={readOnly}
+                  <button disabled={readOnly || !listRes || loading}
                     onClick={() => {
                       setModalError('')
                       setModal({
@@ -1110,7 +1122,7 @@ export function FilesPage({
                     <Shield className="w-3.5 h-3.5" />
                     权限
                   </button>
-                  <button disabled={readOnly}
+                  <button disabled={readOnly || !listRes || loading}
                     onClick={() => {
                       setModalError('')
                       setModal({ kind: 'delete', entries: selectedEntries })
@@ -1136,7 +1148,7 @@ export function FilesPage({
           {/* Always-on VS Code-style Split Container: Persistent Tree Sidebar (desktop) + Right Table/Editor */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden flex h-[calc(100dvh-16rem)] sm:h-[calc(100dvh-15rem)] lg:h-[calc(100dvh-14.5rem)] min-h-[420px] lg:min-h-[520px]">
             {/* Left Persistent Directory Tree (Desktop) */}
-            <div style={{ width: sidebarWidth }} className="hidden lg:block shrink-0 h-full border-r border-zinc-200 dark:border-zinc-800">
+            <div style={{ width: sidebarWidth }} className={`${treeVisible ? 'hidden xl:block' : 'hidden'} shrink-0 h-full border-r border-zinc-200 dark:border-zinc-800`}>
               <FileTreeSidebar
                 treeRoot={treeRoot || listRes?.path || '/'}
                 currentDir={listRes?.path || currentPath}
@@ -1169,12 +1181,13 @@ export function FilesPage({
                 document.body.style.userSelect = 'none'
               }}
               title="拖动调整目录树宽度"
-              className="hidden lg:block w-1 bg-transparent hover:bg-indigo-500/60 active:bg-indigo-500 cursor-col-resize shrink-0 transition-colors"
+              className={`${treeVisible ? 'hidden xl:block' : 'hidden'} w-1 bg-transparent hover:bg-indigo-500/60 active:bg-indigo-500 cursor-col-resize shrink-0 transition-colors`}
             />
 
             {/* Right Main Workspace: Multi-Tab Monaco Editor OR Directory File Table */}
             {rightMode === 'editor' && openTabs.length > 0 ? (
               <FileEditorPane
+                onSavingChange={setSavingFile}
                 policyReadOnly={readOnly}
                 nodeId={activeNodeId}
                 tabs={openTabs}
@@ -1200,7 +1213,7 @@ export function FilesPage({
                   setOpenTabs((prev) =>
                     prev.map((t) =>
                       t.entry.path === p
-                        ? { ...t, content: saved, savedContent: saved }
+                        ? { ...t, savedContent: saved }
                         : t
                     )
                   )
@@ -1253,7 +1266,7 @@ export function FilesPage({
                   </div>
                 ) : visibleEntries.length === 0 ? (
                   <div className="py-12 px-4 text-center text-xs text-zinc-500">
-                    当前目录为空
+                    {emptyLabel}
                   </div>
                 ) : (
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
@@ -1367,7 +1380,7 @@ export function FilesPage({
                   ) : visibleEntries.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-12 text-center text-zinc-500">
-                        当前目录为空（可将文件或文件夹直接拖入此区域上传）
+                        {emptyLabel}
                       </td>
                     </tr>
                   ) : (
@@ -1419,7 +1432,7 @@ export function FilesPage({
                             {entry.is_dir ? '—' : formatBytes(entry.size)}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
-                            <button disabled={readOnly}
+                            <button disabled={readOnly || !listRes || loading}
                               onClick={() => {
                                 setModalError('')
                                 setModal({
@@ -1463,7 +1476,7 @@ export function FilesPage({
                                 </button>
                               )}
                               {!entry.is_dir && isExtractable(entry.name) && (
-                                <button disabled={readOnly}
+                                <button disabled={readOnly || !listRes || loading}
                                   onClick={() => {
                                     setModalError('')
                                     setModal({
@@ -1478,7 +1491,7 @@ export function FilesPage({
                                   <FileArchive className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              <button disabled={readOnly}
+                              <button disabled={readOnly || !listRes || loading}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1492,7 +1505,7 @@ export function FilesPage({
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
-                              <button disabled={readOnly}
+                              <button disabled={readOnly || !listRes || loading}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1506,7 +1519,7 @@ export function FilesPage({
                               >
                                 <FolderInput className="w-3.5 h-3.5" />
                               </button>
-                              <button disabled={readOnly}
+                              <button disabled={readOnly || !listRes || loading}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({
@@ -1520,7 +1533,7 @@ export function FilesPage({
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
-                              <button disabled={readOnly}
+                              <button disabled={readOnly || !listRes || loading}
                                 onClick={() => {
                                   setModalError('')
                                   setModal({ kind: 'delete', entries: [entry] })
@@ -1615,7 +1628,7 @@ export function FilesPage({
 
       {/* Mobile Directory Tree Drawer */}
       {mobileTreeOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <Dialog aria-label="目录树" onDismiss={() => setMobileTreeOpen(false)} className="fixed inset-0 z-50 xl:hidden flex">
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
             onClick={() => setMobileTreeOpen(false)}
@@ -1663,12 +1676,12 @@ export function FilesPage({
               />
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Mobile Entry Action Sheet */}
       {mobileActionEntry && (
-        <div
+        <Dialog aria-label="文件操作" onDismiss={() => setMobileActionEntry(null)}
           className="fixed inset-0 z-50 md:hidden bg-black/50 flex items-end justify-center"
           onClick={() => setMobileActionEntry(null)}
         >
@@ -1727,7 +1740,7 @@ export function FilesPage({
               )}
 
               {!mobileActionEntry.is_dir && isExtractable(mobileActionEntry.name) && (
-                <button disabled={readOnly}
+                <button disabled={readOnly || !listRes || loading}
                   type="button"
                   onClick={() => {
                     const entry = mobileActionEntry
@@ -1742,7 +1755,7 @@ export function FilesPage({
                 </button>
               )}
 
-              <button disabled={readOnly}
+              <button disabled={readOnly || !listRes || loading}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1756,7 +1769,7 @@ export function FilesPage({
                 <span>重命名</span>
               </button>
 
-              <button disabled={readOnly}
+              <button disabled={readOnly || !listRes || loading}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1770,7 +1783,7 @@ export function FilesPage({
                 <span>移动</span>
               </button>
 
-              <button disabled={readOnly}
+              <button disabled={readOnly || !listRes || loading}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1784,7 +1797,7 @@ export function FilesPage({
                 <span>复制</span>
               </button>
 
-              <button disabled={readOnly}
+              <button disabled={readOnly || !listRes || loading}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1803,7 +1816,7 @@ export function FilesPage({
                 <span>修改权限</span>
               </button>
 
-              <button disabled={readOnly}
+              <button disabled={readOnly || !listRes || loading}
                 type="button"
                 onClick={() => {
                   const entry = mobileActionEntry
@@ -1818,12 +1831,12 @@ export function FilesPage({
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Action Modals */}
       {modal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <Dialog aria-label="修改文件" onDismiss={() => !modalBusy && setModal(null)} className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={handleModalSubmit}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl"
@@ -1988,7 +2001,7 @@ export function FilesPage({
               </button>
             </div>
           </form>
-        </div>
+        </Dialog>
       )}
     </div>
   )
