@@ -2,12 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-
 	"strings"
 	"sync"
 	"time"
@@ -279,7 +279,8 @@ func (s *Server) startNodeUpgrade(nodeID string) (*node.UpgradeStatus, int, erro
 }
 
 func (s *Server) runNodeUpgrade(nodeID, startedAt, targetVersion, targetSHA string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// Leave time for verification, the smoke test and delivery of the Agent's error.
+	ctx, cancel := context.WithTimeout(context.Background(), tunnel.UpgradeDownloadTimeout+time.Minute)
 	defer cancel()
 
 	var res tunnel.AgentUpgradeResult
@@ -297,6 +298,9 @@ func (s *Server) runNodeUpgrade(nodeID, startedAt, targetVersion, targetSHA stri
 		if cur, ok := s.upgrades.states[nodeID]; ok && cur.StartedAt == startedAt && cur.State == "downloading" {
 			cur.State = "failed"
 			cur.Message = err.Error()
+			if errors.Is(err, context.DeadlineExceeded) {
+				cur.Message = "等待 Agent 升级结果超时，请检查目标机 hostlens-agent 日志及到 Hub 的网络"
+			}
 			cur.UpdatedAt = now
 		}
 		s.upgrades.mu.Unlock()

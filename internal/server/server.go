@@ -380,6 +380,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/enrollment", s.privileged("enrollment", func(w http.ResponseWriter, r *http.Request) { s.issueCode(w, r, false) }))
 	mux.HandleFunc("POST /api/auth/step-up", s.handleStepUp)
 	mux.HandleFunc("GET /api/agent/binary/{os}/{arch}", s.handleAgentBinary)
+	mux.HandleFunc("GET /api/agent/binary/{os}/{arch}/parts/{part}", s.handleAgentBinary)
 	mux.HandleFunc("POST /api/agent/transfer/{tid}", s.handleAgentTransferPush)
 	mux.HandleFunc("GET /api/agent/transfer/{tid}", s.handleAgentTransferPull)
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"hostlens/internal/node"
+	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
 )
 
@@ -77,7 +78,8 @@ func (s *Server) handleAgentBinary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-HostLens-SHA256", sha256Hex)
 	w.Header().Set("Vary", "Accept-Encoding")
 
-	if r.Method == http.MethodGet && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+	compress := r.Method == http.MethodGet && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+	if rawPart := r.PathValue("part"); compress || rawPart != "" {
 		f, err := os.Open(binPath)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "open binary: "+err.Error())
@@ -85,11 +87,24 @@ func (s *Server) handleAgentBinary(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 
-		w.Header().Set("Content-Encoding", "gzip")
-		w.WriteHeader(http.StatusOK)
-		gz := gzip.NewWriter(w)
-		_, _ = io.Copy(gz, f)
-		_ = gz.Close()
+		var src io.Reader = f
+		if rawPart != "" {
+			part, err := strconv.ParseInt(rawPart, 10, 64)
+			size := manifest.Assets["hostlens-"+goos+"-"+goarch].Size
+			if err != nil || part < 0 || part > (size-1)/tunnel.UpgradePartSize {
+				writeError(w, http.StatusBadRequest, "invalid binary part")
+				return
+			}
+			src = io.NewSectionReader(f, part*tunnel.UpgradePartSize, tunnel.UpgradePartSize)
+		}
+		if compress {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			_, _ = io.Copy(gz, src)
+			_ = gz.Close()
+		} else {
+			_, _ = io.Copy(w, src)
+		}
 		return
 	}
 

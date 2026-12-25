@@ -1,10 +1,16 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
-	"hostlens/internal/release"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +18,7 @@ import (
 
 	"hostlens/internal/config"
 	"hostlens/internal/node"
+	"hostlens/internal/release"
 	"hostlens/internal/tunnel"
 	"hostlens/internal/version"
 )
@@ -68,24 +75,7 @@ func TestEnrichNodeView(t *testing.T) {
 	if v1.UpdateAvailable || v1.UpdateUnavailableReason == "" {
 		t.Fatal("unsigned Hub executable must not be distributed")
 	}
-	cfg.ReleaseKeys = t.TempDir()
-	pub, key, _ := ed25519.GenerateKey(nil)
-	der, _ := x509.MarshalPKIXPublicKey(pub)
-	if err := os.WriteFile(filepath.Join(cfg.ReleaseKeys, "test.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		if err := os.WriteFile(filepath.Join(cfg.BinariesDir, "hostlens-linux-"+arch), []byte(arch), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	proof, err := release.Sign(cfg.BinariesDir, "test", version.Version, "test", key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = proof.Save(cfg.BinariesDir); err != nil {
-		t.Fatal(err)
-	}
+	writeSignedAgentRelease(t, cfg, []byte("binary"))
 	v1.UpdateUnavailableReason = ""
 	s.enrichNodeView(&v1)
 	if !v1.UpdateAvailable || v1.UpdateReason != "version" {
@@ -139,5 +129,84 @@ func TestEnrichNodeView(t *testing.T) {
 	s.enrichNodeView(&v3)
 	if v3.UpdateAvailable || v3.UpdateUnavailableReason == "" {
 		t.Fatalf("expected unavailable reason for missing cross-arch binary, got %+v", v3)
+	}
+}
+
+func writeSignedAgentRelease(t *testing.T, cfg *config.Config, data []byte) {
+	t.Helper()
+	cfg.ReleaseKeys = t.TempDir()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	der, _ := x509.MarshalPKIXPublicKey(pub)
+	if err := os.WriteFile(filepath.Join(cfg.ReleaseKeys, "test.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		if err := os.WriteFile(filepath.Join(cfg.BinariesDir, "hostlens-linux-"+arch), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proof, err := release.Sign(cfg.BinariesDir, "test", version.Version, "test", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = proof.Save(cfg.BinariesDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentBinaryParts(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.cfg.BinariesDir = t.TempDir()
+	data := append(bytes.Repeat([]byte("a"), tunnel.UpgradePartSize), []byte("last part")...)
+	writeSignedAgentRelease(t, s.cfg, data)
+	_, code, err := s.nodes.Create(node.CreateNodeReq{Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("test-token"))
+	if _, err = s.nodes.Enroll(code, hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	for _, tc := range []struct {
+		path, encoding string
+		want           []byte
+	}{
+		{"", "gzip", data},
+		{"/parts/0", "gzip", data[:tunnel.UpgradePartSize]},
+		{"/parts/1", "gzip", data[tunnel.UpgradePartSize:]},
+		{"/parts/1", "", data[tunnel.UpgradePartSize:]},
+		{"/parts/2", "", nil},
+		{"/parts/-1", "", nil},
+		{"/parts/9223372036854775807", "", nil},
+		{"/parts/abc", "", nil},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "https://hub.test/api/agent/binary/linux/amd64"+tc.path, nil)
+		r.Header.Set("Authorization", "Bearer test-token")
+		r.Header.Set("Accept-Encoding", tc.encoding)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if tc.want == nil {
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s: expected 400, got %d", tc.path, w.Code)
+			}
+			continue
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != tc.encoding {
+			t.Fatalf("%s: %d encoding %q", tc.path, w.Code, w.Header().Get("Content-Encoding"))
+		}
+		var reader io.Reader = w.Body
+		if tc.encoding == "gzip" {
+			gz, err := gzip.NewReader(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gz.Close()
+			reader = gz
+		}
+		got, err := io.ReadAll(reader)
+		if err != nil || !bytes.Equal(got, tc.want) {
+			t.Errorf("%s: incorrect bytes (%d), err=%v", tc.path, len(got), err)
+		}
 	}
 }
