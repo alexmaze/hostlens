@@ -257,7 +257,7 @@ test('back restores a filtered DNS list after a delayed reload', async (t) => {
   await page.waitForFunction(() => document.querySelector('main').scrollTop > 500)
 })
 
-test('original subscription selects one cached source and keeps it when editing', async (t) => {
+test('legacy subscription requires explicit selection and keeps one airport when editing', async (t) => {
   const sources = [
     { id: 'old', name: '旧订阅', remote: true, hasOriginal: false },
     { id: 'ready', name: '机场', remote: true, hasOriginal: true },
@@ -275,15 +275,18 @@ test('original subscription selects one cached source and keeps it when editing'
   const edit = page.getByRole('button', { name: '编辑', exact: true })
   await edit.click()
   const dialog = page.getByRole('dialog')
-  const format = dialog.getByLabel('订阅格式')
-  assert.equal(await format.inputValue(), 'provider')
-  await format.selectOption('original')
+  await dialog.getByText(/这是旧版订阅/).waitFor()
+  assert.ok(await dialog.getByRole('button', { name: '保存' }).isDisabled())
+  const format = dialog.getByLabel('订阅配置')
+  const source = dialog.getByRole('radio', { name: /机场/ })
   assert.equal(await dialog.getByRole('checkbox').count(), 0)
-  const source = dialog.getByLabel('订阅来源')
-  assert.equal(await source.inputValue(), '')
-  assert.ok(await source.locator('option[value="old"]').isDisabled())
-  assert.ok(await source.locator('option[value="managed"]').isDisabled())
-  await source.selectOption('ready')
+  await source.check()
+  assert.equal(await format.inputValue(), 'original')
+  await dialog.getByRole('radio', { name: /旧订阅/ }).check()
+  assert.ok(!(await source.isChecked()))
+  assert.equal(await format.inputValue(), 'smart')
+  assert.equal(await format.locator('option[value="original"]').count(), 0)
+  await source.check()
   await dialog.getByRole('button', { name: '保存' }).click()
   await page.getByText('手机 · 原样分发').waitFor()
   assert.equal(device.original, true)
@@ -291,5 +294,222 @@ test('original subscription selects one cached source and keeps it when editing'
   assert.deepEqual(device.sources, ['ready'])
   await edit.click()
   assert.equal(await format.inputValue(), 'original')
-  assert.equal(await source.inputValue(), 'ready')
+  assert.ok(await source.isChecked())
+})
+
+test('mobile template editor copies builtins, previews a draft and saves without exposing device secrets', async (t) => {
+  const basic = { id: 'basic', name: '基础配置', builtin: true, revision: 1 }
+  const templates = [basic]
+  const yaml =
+    'proxy-groups:\n  - name: 默认\n    type: select\n    x-nodes: all\n    proxies: []\nrules:\n  - MATCH,默认\n'
+  let saved
+  const page = await openConsole(
+    t,
+    'subhub',
+    {
+      '/api/subhub': (r) => r.fulfill({ json: { templates, sources: [], devices: [], count: 0 } }),
+      '/api/subhub/templates/basic': (r) => r.fulfill({ json: { ...basic, yaml } }),
+      '/api/subhub/templates': (r) => {
+        saved = r.request().postDataJSON()
+        templates.push({ ...saved, id: 'copy' })
+        return r.fulfill({ json: { id: 'copy' } })
+      },
+      '/api/subhub/preview': (r) => r.fulfill({ json: { body: 'proxies: [secret]' } }),
+    },
+    { width: 390, height: 844 },
+  )
+  await page.getByRole('button', { name: /^配置模板/ }).click()
+  await page.getByText('查看并复制').click()
+  const editor = page.getByRole('dialog', { name: '新建配置模板' })
+  await editor.getByLabel('模板名称').fill('手机专用')
+  await editor.getByLabel('策略组名称').fill('选择')
+  await editor.getByRole('button', { name: 'DNS', exact: true }).click()
+  await editor.getByLabel('启用 DNS').check()
+  await editor.getByRole('button', { name: 'YAML', exact: true }).click()
+  assert.match(await editor.getByLabel('模板 YAML').inputValue(), /MATCH,选择/)
+  assert.ok(await editor.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await editor.getByText('预览配置').click()
+  const preview = page.getByRole('dialog', { name: '模板预览' })
+  await preview.waitFor()
+  assert.equal(await preview.getByLabel('配置内容').count(), 0)
+  await preview.getByText('显示完整内容').click()
+  assert.match(await preview.getByLabel('配置内容').inputValue(), /secret/)
+  await preview.getByRole('button', { name: '关闭' }).click()
+  await editor.getByText('保存模板').click()
+  await page.getByText('手机专用').waitFor()
+  assert.match(saved.yaml, /enable: true/)
+  assert.doesNotMatch(saved.yaml, /secret/)
+})
+
+test('mobile subscription combines personal nodes without carrying over an airport', async (t) => {
+  const sources = [
+    { id: 'online', name: '上游', remote: true, hasOriginal: true },
+    { id: 'imported', name: '导入配置', airport: true, hasOriginal: true },
+    { id: 'hk', name: '香港', managed: true },
+    { id: 'sg', name: '新加坡', hasOriginal: true },
+    { id: 'off', name: '已暂停', enabled: false },
+  ].map((s) => ({ enabled: true, nodes: [], ...s }))
+  let created
+  const page = await openConsole(
+    t,
+    'subhub',
+    {
+      '/api/subhub': (r) => r.fulfill({ json: { sources, devices: [], count: 4 } }),
+      '/api/subhub/devices': (r) => {
+        created = r.request().postDataJSON()
+        return r.fulfill({ json: { id: 'd' } })
+      },
+      '/api/subhub/devices/d/link': (r) => r.fulfill({ json: { path: '/sub/fake' } }),
+    },
+    { width: 390, height: 844 },
+  )
+  await page.getByRole('button', { name: '创建设备订阅' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: /上游/ }).check()
+  assert.equal(await dialog.getByRole('radio').count(), 2)
+  await dialog.getByRole('button', { name: '个人节点' }).click()
+  assert.equal(await dialog.getByRole('radio').count(), 0)
+  assert.equal(await dialog.getByRole('checkbox').count(), 2)
+  const submit = dialog.getByRole('button', { name: '生成订阅链接' })
+  assert.ok(await submit.isDisabled())
+  await dialog.getByRole('checkbox', { name: /新加坡/ }).check()
+  assert.equal(await dialog.getByLabel('订阅配置').inputValue(), 'smart')
+  await dialog.getByRole('checkbox', { name: /香港/ }).check()
+  assert.equal(await dialog.locator('option[value="original"]').count(), 0)
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await submit.click()
+  await page.getByRole('dialog', { name: '个人节点 · 订阅链接' }).waitFor()
+  assert.deepEqual(created, {
+    name: '个人节点',
+    sources: ['hk', 'sg'],
+    templateId: 'smart',
+    paused: false,
+    original: false,
+    provider: false,
+  })
+})
+
+test('airport shortcut generates a unique subscription without extra input', async (t) => {
+  const sources = ['甲', '乙'].map((name) => ({
+    id: name,
+    name,
+    enabled: true,
+    nodes: [],
+    remote: true,
+    hasOriginal: true,
+  }))
+  const devices = [{ id: 'old', name: '乙', sources: ['乙'], original: true }]
+  let created
+  const page = await openConsole(t, 'subhub', {
+    '/api/subhub': (r) => r.fulfill({ json: { sources, devices, count: 2 } }),
+    '/api/subhub/devices': (r) => {
+      created = r.request().postDataJSON()
+      return r.fulfill({ json: { id: 'new' } })
+    },
+    '/api/subhub/devices/new/link': (r) => r.fulfill({ json: { path: '/sub/fake' } }),
+  })
+  await page.getByRole('button', { name: '创建订阅', exact: true }).last().click()
+  await page.getByRole('button', { name: '生成订阅链接' }).click()
+  await page.getByRole('dialog', { name: '乙 2 · 订阅链接' }).waitFor()
+  assert.deepEqual(created.sources, ['乙'])
+  assert.equal(created.name, '乙 2')
+  assert.equal(created.original, true)
+})
+
+test('Xray displays service traffic and keeps the accounting control opt-in', async (t) => {
+  const info = {
+    status: 'managed',
+    active: 'active',
+    version: 'v1',
+    task: {},
+    supportsTraffic: true,
+    settings: { address: 'test.example', port: 443, accounting: true, resetDay: 10, alertGB: 1 },
+    traffic: {
+      at: Math.floor(Date.now() / 1000),
+      today: '2026-12-10',
+      days: { '2026-12-10': { in: 100, out: 200 } },
+      rate: { in: 10, out: 20 },
+      month: 2 * 1024 ** 3,
+      previous: 0,
+      connections: 2,
+    },
+  }
+  const page = await openConsole(t, 'subhub', {
+    '/api/subhub': (r) => r.fulfill({ json: { sources: [], devices: [], count: 0 } }),
+    '/api/subhub/xray/local/info': (r) => r.fulfill({ json: info }),
+    '/api/subhub/xray/local/suggest': (r) => r.fulfill({ json: info }),
+  })
+  await page.getByRole('button', { name: /^Xray 服务/ }).click()
+  await page.getByText('本周期流量已达到 1 GiB 预警值').waitFor()
+  await page.getByText(/已建立 TCP 连接 2/).waitFor()
+  await page.getByText('管理配置').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel(/统计服务流量/).uncheck()
+  assert.equal(await dialog.getByLabel('每月重置日').count(), 0)
+  await dialog.getByRole('button', { name: '关闭' }).last().click()
+})
+
+test('Xray shows installed services and folds both empty and unverified hosts by default', async (t) => {
+  const servers = [
+    nodes[0],
+    nodes[2],
+    { ...nodes[1], id: 'denied' },
+    { ...nodes[1], id: 'external', capabilities: ['xray_manage_v1'] },
+    { ...nodes[1], id: 'managed', capabilities: ['xray_manage_v1'] },
+  ]
+  const page = await openConsole(t, 'subhub', {
+    '/api/nodes': (r) => r.fulfill({ json: { nodes: servers } }),
+    '/api/subhub': (r) => r.fulfill({ json: { sources: [], devices: [], count: 0 } }),
+    '/api/subhub/xray/local/info': (r) => r.fulfill({ json: { status: 'empty', task: {} } }),
+    '/api/subhub/xray/external/info': (r) => r.fulfill({ json: { status: 'external', task: {} } }),
+    '/api/subhub/xray/managed/info': (r) =>
+      r.fulfill({ json: { status: 'managed', active: 'inactive', task: {}, settings: {} } }),
+  })
+  await page.getByRole('button', { name: /^Xray 服务/ }).click()
+  const summary = page.locator('summary').filter({ hasText: '其他服务器' })
+  await summary.waitFor()
+  await page.getByText('管理配置', { exact: true }).waitFor()
+  await page.locator('#xray-external').getByText('外部安装', { exact: true }).waitFor()
+  const visible = () =>
+    page.locator('section[id^="xray-"]:visible').evaluateAll((els) => els.map((el) => el.id))
+  const expected = ['xray-external', 'xray-managed']
+  assert.match(await summary.innerText(), /未部署 1 台/)
+  assert.match(await summary.innerText(), /状态未确认 2 台/)
+  assert.deepEqual(await visible(), expected)
+  await summary.click()
+  assert.deepEqual(await visible(), [...expected, 'xray-local', 'xray-offline', 'xray-denied'])
+  await summary.click()
+  await page.getByLabel('按 Xray 状态筛选').selectOption('未部署')
+  assert.deepEqual(await visible(), ['xray-local'])
+  await page.getByLabel('按 Xray 状态筛选').selectOption('')
+  await page.locator('header input:visible').fill('上海')
+  await page.getByText('一键部署 Xray', { exact: true }).waitFor()
+  assert.deepEqual(await visible(), ['xray-local'])
+})
+
+test('Xray folds unverified hosts even when no Agent reports an empty installation', async (t) => {
+  const servers = [
+    nodes[1],
+    nodes[2],
+    { ...nodes[1], id: 'third' },
+    { ...nodes[1], id: 'running', capabilities: ['xray_manage_v1'] },
+  ]
+  const page = await openConsole(t, 'subhub', {
+    '/api/nodes': (r) => r.fulfill({ json: { nodes: servers } }),
+    '/api/subhub': (r) => r.fulfill({ json: { sources: [], devices: [], count: 0 } }),
+    '/api/subhub/xray/running/info': (r) =>
+      r.fulfill({ json: { status: 'managed', active: 'active', task: {}, settings: {} } }),
+  })
+  await page.getByRole('button', { name: /^Xray 服务/ }).click()
+  await page.getByText('管理配置', { exact: true }).waitFor()
+  const visible = page.locator('section[id^="xray-"]:visible')
+  assert.equal(await visible.count(), 1)
+  const summary = page.locator('summary').filter({ hasText: '其他服务器' })
+  assert.match(await summary.innerText(), /状态未确认 3 台/)
+  await summary.click()
+  assert.equal(await visible.count(), 4)
+  await page.getByRole('button', { name: /^设备订阅/ }).click()
+  await page.getByRole('button', { name: /^Xray 服务/ }).click()
+  await page.getByText('管理配置', { exact: true }).waitFor()
+  assert.equal(await visible.count(), 1)
 })

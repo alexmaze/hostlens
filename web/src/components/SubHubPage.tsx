@@ -1,9 +1,12 @@
+import { DeviceForm, legacySelection } from './DeviceForm'
+import type { TemplateInfo } from './TemplatePanel'
+import { SourceDetails, SourceUsage, expiry } from './SourceDetails'
 import { ActionMenu } from './ActionMenu'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useRef, useCallback, useEffect, useState } from 'react'
 import {
   ArrowRight,
   Check,
-  ChevronRight,
+  Layers,
   Link2,
   LockKeyhole,
   LoaderCircle,
@@ -32,11 +35,17 @@ import {
   message,
   Modal,
   SubscriptionLink,
+  SecretPreview,
 } from './subhubShared'
 import { fetchJSON } from '../api'
 import type { NodeView } from '../types'
 
-type Source = {
+const TemplatePanel = lazy(() => import('./TemplatePanel'))
+export type Source = {
+  hours?: number
+  airport?: boolean
+  history?: { at: number; duration: number; error?: string; added?: string[]; removed?: string[] }[]
+  quota?: { used?: number; total: number; expire: number }
   managed?: boolean
   removed?: boolean
   id: string
@@ -51,7 +60,16 @@ type Source = {
   skipped: number
   nodes: { name: string; type: string }[]
 }
-type Device = {
+export type Device = {
+  templateId?: string
+  baseId?: string
+  targets?: string[]
+  extraRules?: string
+  extraGroup?: string
+  paused?: boolean
+  current?: boolean
+  issue?: string
+  pulls?: number[]
   id: string
   name: string
   provider: boolean
@@ -60,7 +78,7 @@ type Device = {
   count: number
   lastUsed: number
 }
-export type View = { sources: Source[]; devices: Device[]; count: number }
+export type View = { templates?: TemplateInfo[]; sources: Source[]; devices: Device[]; count: number }
 type Props = {
   nodes: NodeView[]
   search: string
@@ -71,9 +89,10 @@ type Props = {
 }
 type Dialog =
   | { kind: 'source'; item?: Source; nodeId?: string }
-  | { kind: 'device'; item?: Device }
+  | { kind: 'device'; item?: Device; source?: Source }
+  | { kind: 'preview'; title: string; load: () => Promise<string> }
   | { kind: 'link'; name: string; url: string }
-type Tab = 'sources' | 'devices' | 'xray'
+type Tab = 'sources' | 'devices' | 'templates' | 'xray'
 
 function relayIssue(node?: NodeView) {
   if (!node) return '未接入'
@@ -134,9 +153,19 @@ function SourceFields({ item, nodeId, nodes }: { item?: Source; nodeId?: string;
             {via
               ? 'Hub 通过所选服务器建立 HTTPS 连接。服务器只转发加密数据，离线时不会回退到直连。'
               : '由本机下载订阅。可选择已接入且支持加密转发的服务器作为出口。'}
-            首次导入或更换订阅地址时拉取一次，后续仅手动更新。
-            {item?.remote && via !== item.fetchNodeId && '仅更换出口不会拉取订阅，下次手动更新时生效。'}
+            首次导入或更换地址时拉取一次。暂停分发期间不自动更新。
+            {item?.remote && via !== item.fetchNodeId && '仅更换出口不会拉取订阅，下次更新时生效。'}
           </p>
+          <label className="block">
+            自动更新
+            <select className={input} name="hours" defaultValue={item?.hours || 0}>
+              {[0, 1, 6, 12, 24, 48, 168].map((h) => (
+                <option value={h} key={h}>
+                  {h ? '每 ' + h + ' 小时' : '关闭 · 仅手动更新'}
+                </option>
+              ))}
+            </select>
+          </label>
           {via && relayIssue(selected) && (
             <p className="text-xs text-amber-600">当前出口不可用 · {relayIssue(selected)}</p>
           )}
@@ -161,101 +190,19 @@ function SourceFields({ item, nodeId, nodes }: { item?: Source; nodeId?: string;
   )
 }
 
-function originalSourceHint(s: Source) {
-  if (s.managed) return '（托管节点不支持）'
-  if (!s.hasOriginal) return s.remote ? '（请先手动更新）' : '（请重新粘贴内容）'
-  return s.enabled ? '' : '（已暂停）'
-}
-
-function DeviceFields({ item, sources }: { item?: Device; sources: Source[] }) {
-  const [format, setFormat] = useState(item?.original ? 'original' : item?.provider ? 'provider' : 'profile')
-  const [all, setAll] = useState(!item?.sources.length)
-  const single = item?.sources.length === 1 ? sources.find((s) => s.id === item.sources[0]) : undefined
-  return (
-    <>
-      <label className="block">
-        订阅格式
-        <select className={input} name="format" value={format} onChange={(e) => setFormat(e.target.value)}>
-          <option value="profile">完整配置 · Mihomo / Clash Meta for Android</option>
-          <option value="provider">仅节点 · proxy-providers</option>
-          <option value="original">原样分发 · 保留来源的分流规则和策略组</option>
-        </select>
-      </label>
-      {format === 'original' ? (
-        <>
-          <label className="block">
-            订阅来源
-            <select
-              className={input}
-              name="source"
-              required
-              defaultValue={single?.hasOriginal ? single.id : ''}
-            >
-              <option disabled value="">
-                请选择一个来源
-              </option>
-              {sources.map((s) => (
-                <option key={s.id} value={s.id} disabled={!s.hasOriginal}>
-                  {s.name}
-                  {originalSourceHint(s)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className={muted}>
-            直接分发上次成功导入的原文，不合并或重命名节点。分流规则、策略组、DNS 等设置均由来源决定。
-            原文可能包含访问凭据，仅用于可信来源和设备。
-          </p>
-        </>
-      ) : (
-        <>
-          <p className={muted}>
-            {format === 'provider'
-              ? '仅输出节点，供客户端已有的分流配置使用。'
-              : '使用 HostLens 的自动测速和分流规则，局域网直连，其他流量走代理。要保留来源的规则，请选原样分发。'}
-          </p>
-          <label className="flex gap-2">
-            <input
-              type="checkbox"
-              name="all"
-              className="accent-indigo-600"
-              checked={all}
-              onChange={(e) => setAll(e.target.checked)}
-            />
-            全部来源（含以后新增的来源）
-          </label>
-          {!all && (
-            <div className="max-h-48 space-y-2 overflow-auto">
-              {sources.map((s) => (
-                <label className="flex gap-2" key={s.id}>
-                  <input
-                    type="checkbox"
-                    className="accent-indigo-600"
-                    name="source"
-                    value={s.id}
-                    defaultChecked={item?.sources.includes(s.id)}
-                  />
-                  {s.name}
-                  {!s.enabled && '（已暂停）'}
-                </label>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-    </>
-  )
-}
-
 export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, onPolicy }: Props) {
   const [view, setView] = useState<View>({ sources: [], devices: [], count: 0 })
   const [tab, setTab] = useState<Tab>('sources')
   const [dialog, setDialog] = useState<Dialog>()
   const [busy, setBusy] = useState(false)
+  const [batch, setBatch] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
+  const requestId = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++requestId.current
     const data = await fetchJSON<View>('/api/subhub')
+    if (requestId.current !== seq) return
     setView(data)
     setLoaded(true)
   }, [])
@@ -299,6 +246,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
   const servers = nodes.filter((n) => matches(n.name, n.id))
   const tabs = [
     { key: 'sources', label: '订阅源', icon: Rss, count: view.sources.length },
+    { key: 'templates', label: '配置模板', icon: Layers, count: view.templates?.length || 0 },
     { key: 'devices', label: '设备订阅', icon: MonitorSmartphone, count: view.devices.length },
     { key: 'xray', label: 'Xray 服务', icon: Server, count: nodes.length },
   ] as const
@@ -317,34 +265,49 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
       </button>
     </div>
   )
+  const remote = view.sources.filter((s) => s.enabled && s.remote)
+  const summary = [
+    {
+      key: 'sources',
+      title: '订阅来源',
+      icon: Rss,
+      n: view.sources.length,
+      hint: view.sources.filter((s) => expiry(s) <= 7).length + ' 个临近或已到期',
+    },
+    { key: 'sources', title: '节点池', icon: Network, n: view.count, hint: '已启用 · 自动去重' },
+    {
+      key: 'devices',
+      title: '设备订阅',
+      icon: MonitorSmartphone,
+      n: view.devices.length,
+      hint: view.devices.filter((d) => d.lastUsed && !d.current && !d.paused).length + ' 台待更新',
+    },
+    {
+      key: 'xray',
+      title: '托管 Xray',
+      icon: Server,
+      n: view.sources.filter((s) => s.managed && !s.removed).length,
+      hint: nodes.length + ' 台服务器',
+    },
+  ] as const
   return (
     <div className="space-y-4 text-sm">
-      <div className={card + ' flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5'}>
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-indigo-500/10 p-3 text-indigo-500">
-            <Network size={22} />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold">
-              节点池 <span className="ml-1.5 text-indigo-600 dark:text-indigo-400">{view.count}</span>
-            </h2>
-            <p className={muted}>已启用的节点自动去重 · 远程订阅仅手动更新</p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button className={button} disabled={busy} onClick={() => open({ kind: 'source' })}>
-            <Plus size={15} />
-            添加来源
-          </button>
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+        {summary.map(({ title, icon: Icon, key, n, hint }) => (
           <button
-            className={primary}
-            disabled={busy || !view.sources.length}
-            onClick={() => open({ kind: 'device' })}
+            key={title}
+            className={card + ' cursor-pointer p-3 text-left hover:border-indigo-400 sm:p-4'}
+            aria-label={'查看' + title}
+            onClick={() => setTab(key)}
           >
-            <Link2 size={15} />
-            创建设备订阅
+            <div className="flex items-center justify-between gap-1 text-xs font-medium">
+              <span>{title}</span>
+              <Icon size={16} className="text-indigo-500" />
+            </div>
+            <div className="mt-2 text-2xl font-semibold tabular-nums">{n}</div>
+            <div className={muted}>{hint}</div>
           </button>
-        </div>
+        ))}
       </div>
       <div className="flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800">
         {tabs.map(({ key, label, icon: Icon, count }) => (
@@ -369,6 +332,56 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
         ))}
         {busy && <LoaderCircle size={16} className="my-auto ml-auto shrink-0 animate-spin text-indigo-500" />}
       </div>
+      {(tab === 'sources' || tab === 'devices') && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {tab === 'sources' && (
+            <>
+              {' '}
+              <span className={muted + ' mr-auto'}>{batch || '设备下载仅读取已保存的配置'}</span>
+              {!!remote.length && (
+                <button
+                  className={button}
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      let failed = 0
+                      for (const [i, s] of remote.entries()) {
+                        setBatch('正在更新 ' + (i + 1) + ' / ' + remote.length)
+                        try {
+                          await api('sources/' + s.id + '/refresh')
+                        } catch {
+                          failed++
+                        }
+                      }
+                      setBatch('更新完成 · 成功 ' + (remote.length - failed) + ' · 失败 ' + failed)
+                    })
+                  }
+                >
+                  <RefreshCw size={14} />
+                  全部更新
+                </button>
+              )}
+              <button className={button} disabled={busy} onClick={() => open({ kind: 'source' })}>
+                <Plus size={15} />
+                添加来源
+              </button>
+            </>
+          )}
+          <button
+            className={primary}
+            disabled={busy || !view.sources.some((s) => s.enabled && !s.removed)}
+            onClick={() => open({ kind: 'device' })}
+          >
+            <Link2 size={15} />
+            创建设备订阅
+          </button>
+        </div>
+      )}
+      {tab === 'templates' && (
+        <Suspense fallback={<p className={muted}>正在加载模板编辑器…</p>}>
+          <TemplatePanel view={view} search={q} reload={load} />
+        </Suspense>
+      )}
       {!dialog && errorBox}
       {loaded &&
         ((tab === 'sources' && !sources.length) ||
@@ -418,7 +431,8 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                   </span>
                 </div>
                 <p className={muted + ' mt-1'}>
-                  {s.enabled ? '分发中' : '已暂停分发'} · 更新于 {date(s.updated)}
+                  {s.enabled ? '分发中' : '已暂停分发'} · 更新于 {date(s.updated)}{' '}
+                  {s.remote && (s.hours ? ' · 每 ' + s.hours + ' 小时更新' : ' · 手动更新')}
                 </p>
                 {s.remote && (
                   <p className={muted + ' mt-1 flex items-center gap-1'}>
@@ -437,14 +451,27 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1">
+                {s.enabled && !s.removed && (
+                  <button
+                    className={subtle}
+                    disabled={busy}
+                    onClick={() => open({ kind: 'device', source: s })}
+                  >
+                    <Link2 size={14} />
+                    创建订阅
+                  </button>
+                )}
                 {s.nodeId && (
                   <button
                     className={subtle}
                     onClick={() => {
                       setTab('xray')
-                      requestAnimationFrame(() =>
-                        document.getElementById('xray-' + s.nodeId)?.scrollIntoView({ block: 'center' }),
-                      )
+                      requestAnimationFrame(() => {
+                        const server = document.getElementById('xray-' + s.nodeId)
+                        const group = server?.closest('details')
+                        if (group) group.open = true
+                        server?.scrollIntoView({ block: 'center' })
+                      })
                     }}
                   >
                     <Server size={14} />
@@ -496,34 +523,28 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                 </button>
               </div>
             </div>
+            <SourceUsage source={s} />
+            {s.hasOriginal && (
+              <button
+                className={subtle + ' mt-2'}
+                onClick={() =>
+                  open({
+                    kind: 'preview',
+                    title: s.name + ' · 订阅原文',
+                    load: async () => (await api<{ body: string }>('sources/' + s.id + '/original')).body,
+                  })
+                }
+              >
+                查看原文
+              </button>
+            )}
             {s.error && <p className="mt-2 text-xs text-amber-600">{s.error}，继续使用上一次成功的配置。</p>}
             {!s.managed && !s.hasOriginal && (
               <p className={muted + ' mt-2'}>
                 如需原样分发，请先{s.remote ? '点击「手动更新」' : '编辑来源并重新粘贴内容'}。
               </p>
             )}
-            <details className="group mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-              <summary className="flex cursor-pointer list-none items-center gap-1 text-xs">
-                <ChevronRight size={14} className="group-open:rotate-90" />
-                节点池收录 {s.nodes.length} 个节点{' '}
-                {s.skipped > 0 && (
-                  <span className="text-amber-600">· 已跳过 {s.skipped} 条无效或不支持的记录</span>
-                )}
-              </summary>
-              <div className="mt-3 grid max-h-64 gap-2 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
-                {s.nodes.map((n, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-zinc-500/5 p-2 text-xs"
-                  >
-                    <span className="truncate" title={n.name}>
-                      {n.name}
-                    </span>
-                    <span className="text-zinc-500 uppercase">{n.type}</span>
-                  </div>
-                ))}
-              </div>
-            </details>
+            <SourceDetails source={s} />
           </div>
         ))}
       {tab === 'devices' &&
@@ -531,21 +552,45 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
           <div key={d.id} className={card + ' flex flex-wrap items-center justify-between gap-3 p-4'}>
             <div className="min-w-0">
               <h3 className="break-all font-semibold">
-                {d.name} · {d.original ? '原样分发' : d.provider ? '节点列表' : '完整配置'}
+                {d.name} ·{' '}
+                {d.baseId ? '机场配置增强' : d.original ? '原样分发' : d.provider ? '节点列表' : '完整配置'}
               </h3>
               <p className={muted + ' break-all'}>
+                {!d.original &&
+                  !d.provider &&
+                  !d.baseId &&
+                  (view.templates?.find((t) => t.id === (d.templateId || 'basic'))?.name || '基础配置') +
+                    ' · '}
                 {!d.original && `${d.count} 个节点 · `}
                 {d.sources.length
                   ? view.sources
-                      .filter((s) => d.sources.includes(s.id))
+                      .filter((s) => s.id === d.baseId || d.sources.includes(s.id))
                       .map((s) => s.name)
                       .join('、')
                   : '全部来源'}
               </p>
-              <p className={muted}>{d.lastUsed ? '最近拉取 ' + date(d.lastUsed) : '本次 Hub 启动后尚未拉取'}</p>
+              <p className={muted}>
+                {d.paused ? '已暂停 · ' : ''}
+                {d.lastUsed
+                  ? (d.current ? '已拉取当前版本' : '待更新') + ' · ' + date(d.lastUsed)
+                  : '尚无拉取记录'}
+              </p>
+              {legacySelection(d, view.sources) && (
+                <p className="text-xs text-amber-600">
+                  旧版订阅 · {d.sources.length ? '保留原来源组合' : '包含以后新增的所有来源'}
+                </p>
+              )}
+              {!!d.pulls?.length && (
+                <details className={muted}>
+                  <summary className="cursor-pointer">拉取记录</summary>
+                  {d.pulls.map((p, i) => (
+                    <div key={i}>{date(p)}</div>
+                  ))}
+                </details>
+              )}
               {!d.count && (
                 <p className="text-xs text-amber-600">
-                  {d.original ? '原文不可用' : '暂无节点'}，订阅将返回 503 以保留客户端原配置。
+                  {d.issue || (d.original ? '原文不可用' : '暂无节点')}，订阅将返回 503 以保留客户端原配置。
                 </p>
               )}
             </div>
@@ -554,14 +599,39 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                 <QrCode size={15} />
                 订阅链接
               </button>
+              <button className={subtle} disabled={busy} onClick={() => open({ kind: 'device', item: d })}>
+                编辑
+              </button>
               <button
                 className={subtle}
                 disabled={busy}
-                onClick={() => open({ kind: 'device', item: d })}
+                onClick={() =>
+                  open({
+                    kind: 'preview',
+                    title: d.name + ' · 设备配置',
+                    load: async () => (await api<{ body: string }>('preview', { device: d })).body,
+                  })
+                }
               >
-                编辑
+                预览配置
               </button>
               <ActionMenu label={`管理订阅 ${d.name}`}>
+                <button
+                  className={base}
+                  disabled={busy}
+                  onClick={() =>
+                    open({ kind: 'device', item: { ...d, id: '', paused: false, name: d.name + ' 副本' } })
+                  }
+                >
+                  复制设备订阅
+                </button>
+                <button
+                  className={base}
+                  disabled={busy}
+                  onClick={() => run(() => api('devices/' + d.id + '/pause', { paused: !d.paused }))}
+                >
+                  {d.paused ? '恢复订阅' : '暂停订阅'}
+                </button>
                 <button
                   className={base}
                   disabled={busy}
@@ -589,6 +659,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
       {tab === 'xray' && (
         <XrayPanel
           nodes={servers}
+          searching={!!q}
           view={view}
           reload={load}
           refreshTick={refreshTick}
@@ -609,7 +680,11 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
               run(async () => {
                 await api(
                   id ? 'sources/' + id : 'sources',
-                  { ...Object.fromEntries(values), enabled: dialog.item?.enabled ?? true },
+                  {
+                    ...Object.fromEntries(values),
+                    hours: Number(values.get('hours')),
+                    enabled: dialog.item?.enabled ?? true,
+                  },
                   id ? 'PUT' : 'POST',
                 )
                 open()
@@ -635,48 +710,32 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
         </Modal>
       )}
       {dialog?.kind === 'device' && (
-        <Modal title={dialog.item ? '编辑设备订阅' : '创建设备订阅'} busy={busy} close={() => open()}>
-          <form
-            className="space-y-4"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const values = new FormData(event.currentTarget)
+        <Modal title={dialog.item?.id ? '编辑设备订阅' : '创建设备订阅'} busy={busy} close={() => open()}>
+          <DeviceForm
+            view={view}
+            item={dialog.item}
+            source={dialog.source}
+            busy={busy}
+            error={error}
+            onChange={() => setError('')}
+            onSave={(payload) => {
               const id = dialog.item?.id
-              const name = String(values.get('name')).trim()
-              const format = values.get('format')
-              const selected = values.getAll('source')
-              if (!values.has('all') && !selected.length) {
-                setError('请选择至少一个来源')
-                return
-              }
               run(async () => {
                 const result = await api<{ id: string }>(
                   id ? 'devices/' + id : 'devices',
-                  { name, sources: selected, provider: format === 'provider', original: format === 'original' },
+                  payload,
                   id ? 'PUT' : 'POST',
                 )
                 setTab('devices')
                 open()
-                if (!id) await showLink(result.id, name)
+                if (!id) await showLink(result.id, payload.name)
               })
             }}
-          >
-            <label className="block">
-              设备名称
-              <input
-                name="name"
-                className={input}
-                required
-                autoFocus
-                defaultValue={dialog.item?.name}
-                placeholder="例如 Android 手机"
-              />
-            </label>
-            <DeviceFields item={dialog.item} sources={view.sources} />
-            {errorBox}
-            {save}
-          </form>
+          />
         </Modal>
+      )}
+      {dialog?.kind === 'preview' && (
+        <SecretPreview title={dialog.title} load={dialog.load} close={() => open()} />
       )}
       {dialog?.kind === 'link' && (
         <Modal title={dialog.name + ' · 订阅链接'} busy={busy} close={() => open()}>

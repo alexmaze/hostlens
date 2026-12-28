@@ -115,6 +115,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 
+	if a.permissions.XrayManage {
+		trafficCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go a.xray.TrackTraffic(trafficCtx)
+	}
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {

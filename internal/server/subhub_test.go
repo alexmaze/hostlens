@@ -32,7 +32,11 @@ func TestSubhubAuthBoundary(t *testing.T) {
 	if res.Code != 403 {
 		t.Fatal(res.Code)
 	}
-	id, err := srv.subhub.SaveDevice(subhub.DeviceInfo{Name: "test"})
+	if err := srv.subhub.SaveSource(t.Context(), "", subhub.SourceInput{Name: "one", Content: "trojan://pass@example.com:443"}); err != nil {
+		t.Fatal(err)
+	}
+	src := srv.subhub.View().Sources[0].ID
+	id, err := srv.subhub.SaveDevice(subhub.DeviceInfo{Name: "test", Sources: []string{src}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +47,7 @@ func TestSubhubAuthBoundary(t *testing.T) {
 	if res = doJSONReq(h, "GET", path, nil, nil, nil); res.Code != 503 {
 		t.Fatal(res.Code)
 	}
-	if err = srv.subhub.SaveSource(t.Context(), "", subhub.SourceInput{Name: "one", Enabled: true, Content: "trojan://pass@example.com:443"}); err != nil {
+	if err = srv.subhub.SaveSource(t.Context(), src, subhub.SourceInput{Name: "one", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	res = doJSONReq(h, "GET", path, nil, nil, nil)
@@ -112,7 +116,8 @@ func TestSubhubSwitchToOriginal(t *testing.T) {
 	if err := srv.subhub.SaveSource(t.Context(), "", subhub.SourceInput{Name: "manual", Content: raw, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := srv.subhub.SaveDevice(subhub.DeviceInfo{Name: "phone"})
+	src := srv.subhub.View().Sources[0].ID
+	id, err := srv.subhub.SaveDevice(subhub.DeviceInfo{Name: "phone", Sources: []string{src}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +125,6 @@ func TestSubhubSwitchToOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := srv.subhub.View().Sources[0].ID
 	for _, original := range []bool{true, false} {
 		in := map[string]any{"name": "phone", "sources": []string{src}, "original": original}
 		if res := doJSONReq(h, "PUT", "/api/subhub/devices/"+id, in, nil, nil); res.Code != 200 {
@@ -140,6 +144,52 @@ func TestWriteSubscriptionUserInfo(t *testing.T) {
 		headers := w.Result().Header
 		if headers.Get("Subscription-Userinfo") != info || (len(headers.Values("Subscription-Userinfo")) > 0) != (info != "") || w.Body.String() != "original" {
 			t.Fatal("incorrect subscription response")
+		}
+	}
+}
+
+func TestSubhubPreviewAndPause(t *testing.T) {
+	srv, h := newAuthTestServer(t)
+	if e := srv.auth.InitAdmin("admin", "TestPassword123!", false); e != nil {
+		t.Fatal(e)
+	}
+	for _, path := range []string{"templates", "preview", "sources/test/original", "devices/test/pause"} {
+		if res := doJSONReq(h, "POST", "/api/subhub/"+path, nil, nil, nil); res.Code != 401 {
+			t.Fatal(path, res.Code)
+		}
+	}
+	srv.disableAuthForTest = true
+	if err := srv.subhub.SaveSource(t.Context(), "", subhub.SourceInput{Enabled: true, Name: "test", Content: "trojan://secret@host.example:443#test"}); err != nil {
+		t.Fatal(err)
+	}
+	d := subhub.DeviceInfo{Name: "test", TemplateID: "priority", Sources: []string{srv.subhub.View().Sources[0].ID}}
+	id, e := srv.subhub.SaveDevice(d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	path, _ := srv.subhub.Link(id, false)
+	preview := doJSONReq(h, "POST", "/api/subhub/preview", map[string]any{"device": d}, nil, nil)
+	if preview.Code != 200 || !strings.Contains(preview.Body.String(), "fallback") || preview.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(preview.Code)
+	}
+	doJSONReq(h, "HEAD", path, nil, nil, nil)
+	if srv.subhub.View().Devices[0].LastUsed != 0 {
+		t.Fatal("preview or HEAD acknowledged device update")
+	}
+	if res := doJSONReq(h, "GET", path, nil, nil, nil); res.Code != 200 || !srv.subhub.View().Devices[0].Current {
+		t.Fatal(res.Code)
+	}
+	for _, paused := range []bool{true, false} {
+		res := doJSONReq(h, "POST", "/api/subhub/devices/"+id+"/pause", map[string]bool{"paused": paused}, nil, nil)
+		if res.Code != 200 {
+			t.Fatal(res.Code)
+		}
+		want := 200
+		if paused {
+			want = 503
+		}
+		if res = doJSONReq(h, "GET", path, nil, nil, nil); res.Code != want {
+			t.Fatal(res.Code)
 		}
 	}
 }

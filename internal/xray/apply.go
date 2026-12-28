@@ -46,6 +46,9 @@ func (m *Manager) work(r record, q Request) {
 	defer m.mu.Unlock()
 	if m.save(r) == nil && r.Pending == nil {
 		m.clean(r.Current)
+		if r.Current == nil {
+			_ = os.Remove(m.dir + "/traffic.json")
+		}
 	}
 	m.busy = false
 }

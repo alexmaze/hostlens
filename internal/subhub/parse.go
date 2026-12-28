@@ -223,6 +223,11 @@ func parse(raw string) ([]proxy, int, error) {
 }
 
 func aggregate(sources []source, ids []string) []proxy {
+	return collect(sources, ids, nil)
+}
+
+// Origin is kept outside the proxy so it cannot leak into a client profile.
+func collect(sources []source, ids []string, origin map[string]SourceInfo) []proxy {
 	var nodes []proxy
 	seen := map[[32]byte]bool{}
 	names := map[string]bool{}
@@ -255,6 +260,9 @@ func aggregate(sources []source, ids []string) []proxy {
 			}
 			names[name] = true
 			item["name"] = name
+			if origin != nil {
+				origin[name] = s.SourceInfo
+			}
 			nodes = append(nodes, item)
 		}
 	}
@@ -262,6 +270,9 @@ func aggregate(sources []source, ids []string) []proxy {
 }
 
 func profile(nodes []proxy, provider bool) ([]byte, error) {
+	return encodeProfile(profileDocument(nodes, provider))
+}
+func profileDocument(nodes []proxy, provider bool) proxy {
 	doc := proxy{"proxies": nodes}
 	if !provider {
 		names := make([]string, 0, len(nodes))
@@ -289,6 +300,9 @@ func profile(nodes []proxy, provider bool) ([]byte, error) {
 			"MATCH,节点选择",
 		}
 	}
+	return doc
+}
+func encodeProfile(doc proxy) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)

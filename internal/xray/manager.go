@@ -41,19 +41,21 @@ type Task struct {
 	Steps   []string `json:"steps"`
 }
 type Info struct {
-	Status      string   `json:"status"`
-	Active      string   `json:"active"`
-	Since       string   `json:"since"`
-	Settings    Settings `json:"settings"`
-	Version     string   `json:"version"`
-	Revision    string   `json:"revision"`
-	Firewall    string   `json:"firewall"`
-	CanFirewall bool     `json:"canFirewall"`
-	Backups     int      `json:"backups"`
-	Task        Task     `json:"task"`
-	Logs        string   `json:"logs,omitempty"`
-	Port        int      `json:"port,omitempty"`
-	Pending     bool     `json:"pending,omitempty"`
+	Traffic         *Traffic `json:"traffic,omitempty"`
+	SupportsTraffic bool     `json:"supportsTraffic"`
+	Status          string   `json:"status"`
+	Active          string   `json:"active"`
+	Since           string   `json:"since"`
+	Settings        Settings `json:"settings"`
+	Version         string   `json:"version"`
+	Revision        string   `json:"revision"`
+	Firewall        string   `json:"firewall"`
+	CanFirewall     bool     `json:"canFirewall"`
+	Backups         int      `json:"backups"`
+	Task            Task     `json:"task"`
+	Logs            string   `json:"logs,omitempty"`
+	Port            int      `json:"port,omitempty"`
+	Pending         bool     `json:"pending,omitempty"`
 }
 
 // Client credentials only cross the authenticated Agent tunnel for share/sync.
@@ -172,6 +174,10 @@ func (m *Manager) load() (record, error) {
 	return r, nil
 }
 func (m *Manager) unitData(s snapshot) []byte {
+	accounting := ""
+	if s.Settings.Accounting {
+		accounting = "IPAccounting=yes\n"
+	}
 	return []byte(fmt.Sprintf(`# HostLens managed Xray
 [Unit]
 Description=HostLens Xray
@@ -179,7 +185,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-DynamicUser=yes
+%sDynamicUser=yes
 User=hostlens-xray
 LoadCredential=config.json:%s/config.json
 ExecStart=%s/%s run -config %%d/config.json
@@ -194,7 +200,7 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
-`, m.dir, m.dir, s.Exe))
+`, accounting, m.dir, m.dir, s.Exe))
 }
 func ownedFile(st os.FileInfo) bool {
 	sys, ok := st.Sys().(*syscall.Stat_t)
@@ -231,7 +237,7 @@ func (m *Manager) check(ctx context.Context, cur *instance) (Info, error) {
 		k, v, _ := strings.Cut(line, "=")
 		fields[k] = v
 	}
-	info := Info{Status: "empty", Active: fields["ActiveState"], Since: fields["ActiveEnterTimestamp"], CanFirewall: m.firewallAllowed}
+	info := Info{SupportsTraffic: true, Status: "empty", Active: fields["ActiveState"], Since: fields["ActiveEnterTimestamp"], CanFirewall: m.firewallAllowed}
 	if cur == nil {
 		if fields["LoadState"] != "not-found" || exists(m.unit) || exists(m.dir+"/config.json") || m.external() || exists(m.unit+".d") {
 			info.Status = "external"
@@ -374,7 +380,21 @@ func (m *Manager) Execute(ctx context.Context, q Request) (Result, error) {
 	}
 	switch q.Action {
 	case "info":
+		if info.Status == "managed" && info.Settings.Accounting {
+			data := m.readTraffic(r.Current.ID)
+			if data.At != 0 {
+				res.Info.Traffic = &data.Traffic
+			}
+		}
 		return res, nil
+	case "probe":
+		if info.Status != "managed" || info.Active != "active" {
+			return res, errors.New("需要运行中的托管服务")
+		}
+		if _, e = m.target(ctx, info.Settings); e != nil {
+			return res, e
+		}
+		return res, m.health(ctx, m.dir+"/"+r.Current.Current.Exe, r.Current.Current, r.Current.Keys)
 	case "suggest", "preflight":
 		if info.Status != "empty" && info.Status != "managed" {
 			return res, conflict

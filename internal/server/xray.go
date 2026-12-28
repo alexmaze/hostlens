@@ -20,7 +20,7 @@ func (s *Server) registerXray(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agent/xray/{arch}/{version}", s.serveXrayPackage)
 	for _, route := range []struct{ method, action string }{
 		{"GET", "info"}, {"GET", "logs"}, {"GET", "release"}, {"GET", "suggest"}, {"GET", "tasks/{taskId}"},
-		{"POST", "preflight"}, {"POST", "share"}, {"POST", "install"}, {"PUT", "config"}, {"POST", "rotate"}, {"POST", "upgrade"},
+		{"POST", "probe"}, {"POST", "preflight"}, {"POST", "share"}, {"POST", "install"}, {"PUT", "config"}, {"POST", "rotate"}, {"POST", "upgrade"},
 		{"POST", "rollback"}, {"POST", "uninstall"}, {"POST", "sync"}, {"POST", "reachability"},
 	} {
 		mux.HandleFunc(route.method+" /api/subhub/xray/{id}/"+route.action, func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +129,7 @@ func (s *Server) xrayAPI(w http.ResponseWriter, r *http.Request, action string) 
 		return
 	case "reachability":
 		q.Action = "info"
-	case "share":
+	case "share", "probe":
 		if !s.requireGrant(w, r, "xray", id) {
 			return
 		}
@@ -150,7 +150,7 @@ func (s *Server) xrayAPI(w http.ResponseWriter, r *http.Request, action string) 
 		q.TaskID = t.ID
 	}
 	res, err := s.xrCall(ctx, n, q)
-	if q.TaskID != "" || action == "share" || action == "logs" {
+	if q.TaskID != "" || action == "share" || action == "probe" || action == "logs" {
 		outcome := "ok"
 		if err != nil {
 			outcome = "failed"

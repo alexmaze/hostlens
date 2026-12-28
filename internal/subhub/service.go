@@ -21,17 +21,19 @@ import (
 )
 
 type SourceInfo struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Remote      bool   `json:"remote"`
-	NodeID      string `json:"nodeId"`
-	FetchNodeID string `json:"fetchNodeId"`
-	Enabled     bool   `json:"enabled"`
-	Updated     int64  `json:"updated"`
-	Error       string `json:"error,omitempty"`
-	Skipped     int    `json:"skipped"`
-	Managed     bool   `json:"managed,omitempty"`
-	Removed     bool   `json:"removed,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Remote      bool     `json:"remote"`
+	NodeID      string   `json:"nodeId"`
+	FetchNodeID string   `json:"fetchNodeId"`
+	Enabled     bool     `json:"enabled"`
+	Updated     int64    `json:"updated"`
+	Error       string   `json:"error,omitempty"`
+	Hours       int      `json:"hours"`
+	History     []Update `json:"history,omitempty"`
+	Skipped     int      `json:"skipped"`
+	Managed     bool     `json:"managed,omitempty"`
+	Removed     bool     `json:"removed,omitempty"`
 }
 
 // Subscription keeps the response body and usage metadata from one successful
@@ -47,33 +49,43 @@ type source struct {
 	URL      string
 	Nodes    []proxy
 	Revision uint64
+	Groups   []string `json:"-"`
 	Instance string
 }
 type DeviceInfo struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Sources  []string `json:"sources"`
-	Provider bool     `json:"provider"`
-	Original bool     `json:"original"`
+	TemplateID string   `json:"templateId,omitempty"`
+	BaseID     string   `json:"baseId,omitempty"`
+	Targets    []string `json:"targets,omitempty"`
+	ExtraGroup string   `json:"extraGroup,omitempty"`
+	ExtraRules string   `json:"extraRules,omitempty"`
+	Paused     bool     `json:"paused,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Sources    []string `json:"sources"`
+	Provider   bool     `json:"provider"`
+	Original   bool     `json:"original"`
 }
 type device struct {
 	DeviceInfo
 	Token string
 }
 type state struct {
-	Tasks   map[string]ManagedTask
-	Sources []source
-	Devices []device
+	Templates []Template
+	Tasks     map[string]ManagedTask
+	Sources   []source
+	Devices   []device
 }
 
 type Service struct {
-	mu       sync.RWMutex
-	data     state
-	path     string
-	box      *dns.SecretBox
-	relay    RelayDial
-	download func(context.Context, string) (Subscription, error)
-	lastUsed map[string]int64
+	mu         sync.RWMutex
+	data       state
+	path       string
+	box        *dns.SecretBox
+	relay      RelayDial
+	download   func(context.Context, string) (Subscription, error)
+	pulls      map[string][]Pull
+	summaries  map[string]deviceSummary
+	generation uint64
 }
 
 const aad = "hostlens/subhub/1"
@@ -92,7 +104,7 @@ func NewWithRelay(dataDir string, relay RelayDial) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{box: box, relay: relay, path: filepath.Join(dir, "store.json"), download: fetch, lastUsed: make(map[string]int64)}
+	s := &Service{box: box, relay: relay, path: filepath.Join(dir, "store.json"), download: fetch, pulls: make(map[string][]Pull)}
 	b, err := os.ReadFile(s.path)
 	if os.IsNotExist(err) {
 		return s, nil
@@ -111,6 +123,19 @@ func NewWithRelay(dataDir string, relay RelayDial) (*Service, error) {
 	if err = json.Unmarshal([]byte(raw), &s.data); err != nil {
 		return nil, err
 	}
+	for i := range s.data.Sources {
+		src := &s.data.Sources[i]
+		src.Groups = groupNames(src.Body)
+	}
+	if b, e := os.ReadFile(s.path + ".pulls"); e == nil {
+		var histories map[string][]Pull
+		if json.Unmarshal(b, &histories) == nil {
+			for _, d := range s.data.Devices {
+				key := pullKey(d)
+				s.pulls[key] = histories[key]
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -119,7 +144,7 @@ func NewWithRelay(dataDir string, relay RelayDial) (*Service, error) {
 func (s *Service) change(fn func(*state) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := state{Sources: slices.Clone(s.data.Sources), Devices: slices.Clone(s.data.Devices), Tasks: maps.Clone(s.data.Tasks)}
+	next := state{Templates: slices.Clone(s.data.Templates), Sources: slices.Clone(s.data.Sources), Devices: slices.Clone(s.data.Devices), Tasks: maps.Clone(s.data.Tasks)}
 	if err := fn(&next); err != nil {
 		return err
 	}
@@ -151,6 +176,14 @@ func (s *Service) change(fn func(*state) error) error {
 	if err != nil || closeErr != nil || os.Rename(f.Name(), s.path) != nil {
 		return errSave
 	}
+	for _, d := range s.data.Devices {
+		if !slices.ContainsFunc(next.Devices, func(n device) bool { return d.Token == n.Token }) {
+			delete(s.pulls, pullKey(d))
+			s.savePulls()
+		}
+	}
+	s.generation++
+	s.summaries = nil
 	s.data = next
 	return nil
 }
@@ -166,45 +199,104 @@ type ProxyInfo struct {
 	Type string `json:"type"`
 }
 type SourceView struct {
+	Airport bool     `json:"airport"`
+	Quota   Quota    `json:"quota"`
+	Groups  []string `json:"groups,omitempty"`
 	SourceInfo
 	Nodes       []ProxyInfo `json:"nodes"`
 	HasOriginal bool        `json:"hasOriginal"`
 }
 type DeviceView struct {
+	Pulls   []int64 `json:"pulls,omitempty"`
+	Current bool    `json:"current"`
+	Issue   string  `json:"issue,omitempty"`
 	DeviceInfo
 	LastUsed int64 `json:"lastUsed"`
 	Count    int   `json:"count"`
 }
 type View struct {
-	Sources []SourceView `json:"sources"`
-	Devices []DeviceView `json:"devices"`
-	Count   int          `json:"count"`
+	Templates []TemplateInfo `json:"templates"`
+	Sources   []SourceView   `json:"sources"`
+	Devices   []DeviceView   `json:"devices"`
+	Count     int            `json:"count"`
 }
 
 func (s *Service) View() View {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	v := View{Sources: []SourceView{}, Devices: []DeviceView{}, Count: len(aggregate(s.data.Sources, nil))}
-	for _, src := range s.data.Sources {
-		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}, HasOriginal: len(src.Body) > 0}
+	st := s.data
+	pulls := maps.Clone(s.pulls)
+	summaries := s.summaries
+	generation := s.generation
+	s.mu.RUnlock()
+	v := View{Sources: []SourceView{}, Devices: []DeviceView{}, Count: len(aggregate(st.Sources, nil))}
+	for _, list := range [][]Template{builtins, st.Templates} {
+		for _, t := range list {
+			if t.ID == "priority" && !slices.ContainsFunc(st.Devices, func(d device) bool { return d.TemplateID == t.ID }) {
+				continue // Keep the retired template visible only while in use.
+			}
+			v.Templates = append(v.Templates, t.TemplateInfo)
+		}
+	}
+	for _, src := range st.Sources {
+		sv := SourceView{Airport: src.airport(), SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}, HasOriginal: len(src.Body) > 0}
+		sv.Quota = quota(src.UserInfo)
+		sv.Groups = src.Groups
 		for _, p := range src.Nodes {
 			sv.Nodes = append(sv.Nodes, ProxyInfo{field(p, "name"), field(p, "type")})
 		}
 		v.Sources = append(v.Sources, sv)
 	}
-	for _, d := range s.data.Devices {
-		count := v.Count
-		if d.Original {
-			count = 0
-			if src, err := d.originalSource(s.data.Sources); err == nil && src.Enabled {
-				count = len(src.Nodes)
+
+	// Validate each profile once per published snapshot. Do not hold the store
+	// lock while serializing YAML or cache the credential-bearing output.
+	if summaries == nil {
+		summaries = map[string]deviceSummary{}
+		for _, d := range st.Devices {
+			sum := deviceSummary{}
+			sub, err := st.render(d.DeviceInfo)
+			if err != nil {
+				sum.issue = err.Error()
+			} else {
+				sum.config = sub.signature()
+				if !d.Original {
+					sum.count = v.Count
+					if len(d.Sources) > 0 {
+						sum.count = len(aggregate(st.Sources, d.Sources))
+					}
+				}
+				for _, src := range st.Sources {
+					if src.ID == d.BaseID || d.Original && slices.Contains(d.Sources, src.ID) {
+						sum.count += len(src.Nodes)
+					}
+				}
 			}
-		} else if len(d.Sources) > 0 {
-			count = len(aggregate(s.data.Sources, d.Sources))
+			summaries[d.ID] = sum
 		}
-		v.Devices = append(v.Devices, DeviceView{d.DeviceInfo, s.lastUsed[d.ID], count})
+		s.mu.Lock()
+		if generation == s.generation {
+			s.summaries = summaries
+		}
+		s.mu.Unlock()
+	}
+	for _, d := range st.Devices {
+		sum := summaries[d.ID]
+		dv := DeviceView{DeviceInfo: d.DeviceInfo, Count: sum.count, Issue: sum.issue}
+		history := pulls[pullKey(d)]
+		if len(history) > 0 {
+			dv.LastUsed = history[0].At
+			dv.Current = history[0].Config == sum.config
+			for _, p := range history {
+				dv.Pulls = append(dv.Pulls, p.At)
+			}
+		}
+		v.Devices = append(v.Devices, dv)
 	}
 	return v
+}
+
+type deviceSummary struct {
+	count         int
+	config, issue string
 }
 
 func (s *Service) get(id string) (source, error) {
@@ -219,6 +311,7 @@ func (s *Service) get(id string) (source, error) {
 }
 
 type SourceInput struct {
+	Hours       *int    `json:"hours"`
 	Name        string  `json:"name"`
 	NodeID      string  `json:"nodeId"`
 	FetchNodeID *string `json:"fetchNodeId"`
@@ -229,6 +322,10 @@ type SourceInput struct {
 func validName(n string) bool { return n != "" && len(n) <= 120 && !strings.ContainsAny(n, "\r\n\x00") }
 
 func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (err error) {
+	start := time.Now()
+	if in.Hours != nil && !slices.Contains([]int{0, 1, 6, 12, 24, 48, 168}, *in.Hours) {
+		return errors.New("无效的更新周期")
+	}
 	stage := "validate"
 	defer func() {
 		if err != nil {
@@ -284,6 +381,8 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 		if err != nil {
 			return err
 		}
+		src.Groups = groupNames(content.Body)
+		src.logUpdate(start, nodes, nil)
 		src.Subscription = content
 		src.Nodes, src.Skipped, src.Error = nodes, skipped, ""
 		src.Updated = time.Now().Unix()
@@ -326,12 +425,25 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 				}
 			}
 		}
+		if in.Hours != nil {
+			src.Hours = *in.Hours
+		}
+		if !src.Remote {
+			src.Hours = 0
+		}
 		if src.NodeID != "" && (src.Remote || slices.ContainsFunc(src.Nodes, func(p proxy) bool { return field(p, "type") != "vless" })) {
 			return errors.New("服务器仅能关联手动导入的 VLESS 节点")
 		}
 		if id == "" {
 			st.Sources = append(st.Sources, src)
 		} else if index >= 0 {
+			if src.airport() && !st.Sources[index].airport() {
+				for _, d := range st.Devices {
+					if len(d.Sources) > 1 && slices.Contains(d.Sources, id) {
+						return fmt.Errorf("请先从设备「%s」中移除此个人节点，再改为机场来源", d.Name)
+					}
+				}
+			}
 			st.Sources[index] = src
 		} else {
 			return ErrMissing
@@ -341,9 +453,16 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 }
 
 func (s *Service) Refresh(ctx context.Context, id string) error {
+	return s.refresh(ctx, id, false)
+}
+func (s *Service) refresh(ctx context.Context, id string, auto bool) error {
+	start := time.Now()
 	src, err := s.get(id)
 	if err != nil {
 		return err
+	}
+	if auto && !src.due(start) {
+		return nil
 	}
 	if !src.Remote {
 		return errors.New("仅支持刷新远程订阅")
@@ -366,11 +485,13 @@ func (s *Service) Refresh(ctx context.Context, id string) error {
 			if v.ID != id || src.URL != v.URL || v.Revision != src.Revision {
 				continue
 			}
+			v.logUpdate(start, nodes, loadErr)
 			if loadErr != nil {
 				v.Error = loadErr.Error()
 				return nil
 			}
 			v.Revision++
+			v.Groups = groupNames(content.Body)
 			v.Subscription = content
 			v.Nodes, v.Skipped, v.Error, v.Updated = nodes, skipped, "", time.Now().Unix()
 			return nil
@@ -389,13 +510,13 @@ func (s *Service) Remove(id string, isDevice bool) error {
 			for i, v := range st.Devices {
 				if v.ID == id {
 					st.Devices = slices.Delete(st.Devices, i, i+1)
-					delete(s.lastUsed, id)
+
 					return nil
 				}
 			}
 		} else {
 			for _, d := range st.Devices {
-				if slices.Contains(d.Sources, id) {
+				if d.BaseID == id || slices.Contains(d.Sources, id) {
 					return fmt.Errorf("请先在设备「%s」中取消选择该来源", d.Name)
 				}
 			}
@@ -441,19 +562,16 @@ func (s *Service) SaveDevice(d DeviceInfo) (string, error) {
 		return "", errors.New("请填写有效的设备名称")
 	}
 	err := s.change(func(st *state) error {
-		if d.Original {
-			if _, err := d.originalSource(st.Sources); err != nil {
+		if err := st.validateSelection(d); err != nil {
+			return err
+		}
+		if err := st.validateDevice(d); err != nil {
+			return err
+		}
+		if d.TemplateID != "" {
+			if _, err := st.render(d); err != nil {
 				return err
 			}
-		} else {
-			for _, id := range d.Sources {
-				if !slices.ContainsFunc(st.Sources, func(v source) bool { return v.ID == id }) {
-					return errors.New("所选来源不存在")
-				}
-			}
-		}
-		if len(d.Sources) == 0 {
-			d.Sources = []string{}
 		}
 		for _, v := range st.Devices {
 			if v.ID != d.ID && v.Name == d.Name {
@@ -482,7 +600,6 @@ func (s *Service) Link(id string, rotate bool) (string, error) {
 			for i, d := range st.Devices {
 				if d.ID == id {
 					st.Devices[i].Token = token(32)
-					delete(s.lastUsed, id)
 					return nil
 				}
 			}
@@ -520,6 +637,12 @@ func (d DeviceInfo) render(sources []source) (Subscription, error) {
 }
 
 func (s *Service) Download(key string) (Subscription, error) {
+	return s.ServeDownload(key, func(Subscription) bool { return true })
+}
+
+// ServeDownload only records a completed response. HEAD and failed writes
+// must not acknowledge an update on behalf of a device.
+func (s *Service) ServeDownload(key string, send func(Subscription) bool) (Subscription, error) {
 	s.mu.RLock()
 	snapshot := s.data
 	s.mu.RUnlock()
@@ -527,13 +650,16 @@ func (s *Service) Download(key string) (Subscription, error) {
 		if subtle.ConstantTimeCompare([]byte(d.Token), []byte(key)) != 1 {
 			continue
 		}
-		sub, err := d.render(snapshot.Sources)
+		if d.Paused {
+			return Subscription{}, ErrEmpty
+		}
+		sub, err := snapshot.render(d.DeviceInfo)
 		if err != nil {
 			return Subscription{}, err
 		}
-		s.mu.Lock()
-		s.lastUsed[d.ID] = time.Now().Unix()
-		s.mu.Unlock()
+		if send(sub) {
+			s.recordPull(d, sub)
+		}
 		return sub, nil
 	}
 	return Subscription{}, ErrMissing

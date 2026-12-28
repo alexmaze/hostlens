@@ -9,7 +9,8 @@ export const base =
 export const primary = base + ' text-white bg-indigo-600 hover:bg-indigo-500'
 export const button =
   base + ' border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-export const subtle = base + ' text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10'
+export const subtle =
+  base + ' text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10'
 export const danger = base + ' text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10'
 export const input =
   'mt-1.5 block w-full rounded-lg border border-zinc-300 bg-transparent p-2.5 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900'
@@ -23,11 +24,13 @@ export const api = <T,>(path: string, body: unknown = {}, method = 'POST') =>
 export const message = (e: unknown) => (e instanceof Error ? e.message : '请求失败')
 
 export function Modal({
+  wide,
   title,
   children,
   close,
   busy,
 }: {
+  wide?: boolean
   title: string
   children: ReactNode
   close: () => void
@@ -49,7 +52,8 @@ export function Modal({
       }}
       className={
         card +
-        ' m-auto max-h-[90dvh] w-[min(30rem,92vw)] overflow-y-auto p-5 text-sm text-inherit shadow-xl backdrop:bg-black/45'
+        (wide ? ' w-[min(60rem,95vw)]' : ' w-[min(30rem,92vw)]') +
+        ' m-auto max-h-[90dvh] overflow-y-auto p-5 text-sm text-inherit shadow-xl backdrop:bg-black/45'
       }
     >
       <div className="mb-5 flex items-center justify-between gap-3">
@@ -114,5 +118,54 @@ export function SubscriptionLink({ url }: { url: string }) {
         </p>
       )}
     </div>
+  )
+}
+
+export function SecretPreview({
+  title,
+  load,
+  close,
+}: {
+  title: string
+  load: () => Promise<string>
+  close: () => void
+}) {
+  const [text, setText] = useState(''),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('')
+  return (
+    <Modal wide title={title} busy={busy} close={close}>
+      <p className={muted}>内容含节点凭据，请避免截图、分享或上传到第三方。</p>
+      {error && (
+        <p role="alert" className="text-rose-500">
+          {error}
+        </p>
+      )}
+      {text ? (
+        <textarea
+          aria-label="配置内容"
+          readOnly
+          className={input + ' h-[60dvh] font-mono text-xs leading-5'}
+          value={text}
+        />
+      ) : (
+        <button
+          className={button + ' mt-3'}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            try {
+              setText(await load())
+            } catch (e) {
+              setError(message(e))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {busy ? '读取中…' : '显示完整内容'}
+        </button>
+      )}
+    </Modal>
   )
 }

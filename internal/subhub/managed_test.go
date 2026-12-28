@@ -8,13 +8,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Simulate a device persisted before explicit source selection was required.
+func legacyDevice(s *Service, name string) (string, error) {
+	d := device{DeviceInfo: DeviceInfo{ID: token(12), Name: name, Sources: []string{}}, Token: token(32)}
+	err := s.change(func(st *state) error { st.Devices = append(st.Devices, d); return nil })
+	return d.ID, err
+}
+
 func TestManagedDistribution(t *testing.T) {
 	dir := t.TempDir()
 	svc, e := New(dir)
 	if e != nil {
 		t.Fatal(e)
 	}
-	dev, e := svc.SaveDevice(DeviceInfo{Name: "默认全部"})
+	dev, e := legacyDevice(svc, "默认全部")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -101,7 +108,7 @@ func TestRealityOptionsForExistingDevices(t *testing.T) {
 	}
 	var keys []string
 	for _, name := range []string{"full", "provider"} {
-		id, err := svc.SaveDevice(DeviceInfo{Name: name, Provider: name == "provider"})
+		id, err := svc.SaveDevice(DeviceInfo{Name: name, Sources: []string{"managed"}, Provider: name == "provider"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -56,7 +56,7 @@ func TestImportAndDeviceLifecycle(t *testing.T) {
 	if s.Remove(id, false) == nil {
 		t.Fatal("removing selected source should not widen access")
 	}
-	pc, err := s.SaveDevice(DeviceInfo{Name: "pc"})
+	pc, err := legacyDevice(s, "pc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestOnlyManualUpdatesContactProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deviceID, err := s.SaveDevice(DeviceInfo{Name: "phone"})
+	deviceID, err := s.SaveDevice(DeviceInfo{Name: "phone", Sources: []string{id}})
 	if err != nil {
 		t.Fatal(err)
 	}

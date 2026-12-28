@@ -23,13 +23,16 @@ import (
 )
 
 type Settings struct {
-	Name     string `json:"name"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Target   string `json:"target"`
-	SNI      string `json:"sni"`
-	Enabled  bool   `json:"enabled"`
-	Firewall bool   `json:"firewall"`
+	Accounting bool   `json:"accounting"`
+	ResetDay   int    `json:"resetDay"`
+	AlertGB    int    `json:"alertGB"`
+	Name       string `json:"name"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	Target     string `json:"target"`
+	SNI        string `json:"sni"`
+	Enabled    bool   `json:"enabled"`
+	Firewall   bool   `json:"firewall"`
 }
 
 type credentials struct{ UUID, Private, ShortID string }
@@ -93,6 +96,9 @@ func domain(name string) bool {
 	return true
 }
 func (s Settings) validate() error {
+	if s.ResetDay < 0 || s.ResetDay > 28 || s.AlertGB < 0 || s.AlertGB > 1000000 {
+		return errors.New("流量重置日或预警额度无效")
+	}
 	ip, e := netip.ParseAddr(s.Address)
 	if strings.TrimSpace(s.Name) == "" || strings.TrimSpace(s.Name) != s.Name || len(s.Name) > 120 || strings.ContainsAny(s.Name, "\r\n\x00") {
 		return errors.New("节点名称无效")

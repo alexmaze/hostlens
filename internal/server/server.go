@@ -135,9 +135,13 @@ func New(cfg *config.Config, metaStore *meta.Store, nodeStore *node.Store) *Serv
 		log.Printf("[server] warning: init subhub failed: %v", err)
 	} else {
 		s.subhub = subscriptions
+		s.workers.Go(func() { subscriptions.RunUpdates(wdCtx) })
 		s.xrFetch = xray.Cache(filepath.Join(cfg.DataDir, "xray-cache"))
 		s.xr = xray.New(s.xrFetch, &s.xrCatalog, s.xrPolicy.XrayFirewall)
 		s.workers.Go(func() { s.watchXray(wdCtx) })
+		if s.xrPolicy.XrayManage {
+			s.workers.Go(func() { s.xr.TrackTraffic(wdCtx) })
+		}
 	}
 	s.workers.Go(func() { s.runViewerWatchdog(wdCtx, 15*time.Second) })
 

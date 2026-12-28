@@ -16,6 +16,8 @@ func (s *Server) registerSubhubRoutes(mux *http.ServeMux) {
 	// Management stays behind the normal Web session and CSRF checks.
 	for _, pattern := range []string{
 		"GET /api/subhub",
+		"POST /api/subhub/templates", "GET /api/subhub/templates/{id}", "PUT /api/subhub/templates/{id}", "DELETE /api/subhub/templates/{id}",
+		"POST /api/subhub/preview", "POST /api/subhub/sources/{id}/original", "POST /api/subhub/devices/{id}/pause",
 		"POST /api/subhub/sources", "PUT /api/subhub/sources/{id}", "DELETE /api/subhub/sources/{id}",
 		"POST /api/subhub/sources/{id}/refresh",
 		"POST /api/subhub/devices", "PUT /api/subhub/devices/{id}", "DELETE /api/subhub/devices/{id}",
@@ -36,7 +38,9 @@ func (s *Server) downloadProfile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	sub, err := s.subhub.Download(r.PathValue("key"))
+	_, err := s.subhub.ServeDownload(r.PathValue("key"), func(sub subhub.Subscription) bool {
+		return writeSubscription(w, sub) && r.Method == http.MethodGet
+	})
 	if errors.Is(err, subhub.ErrMissing) {
 		http.NotFound(w, r)
 		return
@@ -45,16 +49,16 @@ func (s *Server) downloadProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	writeSubscription(w, sub)
 }
 
-func writeSubscription(w http.ResponseWriter, sub subhub.Subscription) {
+func writeSubscription(w http.ResponseWriter, sub subhub.Subscription) bool {
 	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="HostLens.yaml"`)
 	if sub.UserInfo != "" {
 		w.Header().Set("Subscription-Userinfo", sub.UserInfo)
 	}
-	w.Write(sub.Body)
+	n, err := w.Write(sub.Body)
+	return err == nil && n == len(sub.Body)
 }
 
 func (s *Server) handleSubhub(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +78,40 @@ func (s *Server) handleSubhub(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	switch r.Pattern {
+	case "GET /api/subhub/templates/{id}":
+		result, err = s.subhub.Template(id)
+	case "POST /api/subhub/templates", "PUT /api/subhub/templates/{id}":
+		var in subhub.Version
+		if !decode(&in) {
+			return
+		}
+		id, err = s.subhub.SaveTemplate(id, in)
+		result = map[string]string{"id": id}
+	case "DELETE /api/subhub/templates/{id}":
+		err = s.subhub.RemoveTemplate(id)
+	case "POST /api/subhub/devices/{id}/pause":
+		var in struct {
+			Paused bool `json:"paused"`
+		}
+		if !decode(&in) {
+			return
+		}
+		err = s.subhub.Pause(id, in.Paused)
+	case "POST /api/subhub/preview":
+		var in struct {
+			Device subhub.DeviceInfo `json:"device"`
+			YAML   string            `json:"yaml"`
+		}
+		if !decode(&in) {
+			return
+		}
+		var body string
+		body, err = s.subhub.Preview(in.Device, in.YAML)
+		result = map[string]string{"body": body}
+	case "POST /api/subhub/sources/{id}/original":
+		var body string
+		body, err = s.subhub.Original(id)
+		result = map[string]string{"body": body}
 	case "GET /api/subhub":
 		result = s.subhub.View()
 	case "POST /api/subhub/sources", "PUT /api/subhub/sources/{id}":
