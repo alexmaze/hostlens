@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Copy, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Copy, Route, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import { fetchJSON } from '../api'
 export const card = 'rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900'
@@ -58,7 +58,7 @@ export function Modal({
     >
       <div className="mb-5 flex items-center justify-between gap-3">
         <h2 className="break-all text-base font-semibold">{title}</h2>
-        <button className={base} onClick={close} disabled={busy} aria-label="关闭">
+        <button type="button" className={base} onClick={close} disabled={busy} aria-label="关闭">
           <X size={16} />
         </button>
       </div>
@@ -121,6 +121,8 @@ export function SubscriptionLink({ url }: { url: string }) {
   )
 }
 
+const ProfileMap = lazy(() => import('./RuleMap'))
+
 export function SecretPreview({
   title,
   load,
@@ -133,38 +135,61 @@ export function SecretPreview({
   const [text, setText] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const [mode, setMode] = useState<'map' | 'raw'>()
+  const show = async (next: 'map' | 'raw') => {
+    setError('')
+    setBusy(true)
+    try {
+      if (!text) setText(await load())
+      setMode(next)
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <Modal wide title={title} busy={busy} close={close}>
-      <p className={muted}>内容含节点凭据，请避免截图、分享或上传到第三方。</p>
+      <p className={muted}>完整内容含节点凭据，请避免截图、分享或上传到第三方。</p>
+      <div className="my-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={mode === 'map' ? primary : button}
+          aria-pressed={mode === 'map'}
+          disabled={busy}
+          onClick={() => show('map')}
+        >
+          <Route size={14} />
+          分流图
+        </button>
+        <button
+          type="button"
+          className={mode === 'raw' ? primary : button}
+          aria-pressed={mode === 'raw'}
+          disabled={busy}
+          onClick={() => show('raw')}
+        >
+          显示完整内容
+        </button>
+        {busy && <span className={muted}>读取中…</span>}
+      </div>
       {error && (
         <p role="alert" className="text-rose-500">
           {error}
         </p>
       )}
-      {text ? (
+      {mode === 'map' && (
+        <Suspense fallback={<p className={muted}>正在绘制分流图…</p>}>
+          <ProfileMap text={text} />
+        </Suspense>
+      )}
+      {mode === 'raw' && (
         <textarea
           aria-label="配置内容"
           readOnly
           className={input + ' h-[60dvh] font-mono text-xs leading-5'}
           value={text}
         />
-      ) : (
-        <button
-          className={button + ' mt-3'}
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true)
-            try {
-              setText(await load())
-            } catch (e) {
-              setError(message(e))
-            } finally {
-              setBusy(false)
-            }
-          }}
-        >
-          {busy ? '读取中…' : '显示完整内容'}
-        </button>
       )}
     </Modal>
   )

@@ -297,6 +297,94 @@ test('legacy subscription requires explicit selection and keeps one airport when
   assert.ok(await source.isChecked())
 })
 
+test('mobile rule map preserves order, search and edits without changing the template', async (t) => {
+  const info = { id: 'smart', name: '智能分流', builtin: true, revision: 1 }
+  const yaml = JSON.stringify({
+    'proxy-groups': [
+      { name: '节点选择', type: 'select', proxies: ['自动选择'] },
+      { name: '自动选择', type: 'url-test' },
+    ],
+    rules: [
+      'DOMAIN,localhost,DIRECT',
+      'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+      'RULE-SET,openai,节点选择',
+      'RULE-SET,github,节点选择',
+      'DOMAIN,ads.example,REJECT',
+      'GEOIP,CN,DIRECT,no-resolve',
+      'MATCH,节点选择',
+    ],
+  })
+  const page = await openConsole(
+    t,
+    'subhub',
+    {
+      '/api/subhub': (r) => r.fulfill({ json: { templates: [info], sources: [], devices: [], count: 0 } }),
+      '/api/subhub/templates/smart': (r) => r.fulfill({ json: { ...info, yaml } }),
+    },
+    { width: 390, height: 844 },
+  )
+  await page.getByRole('button', { name: /^配置模板/ }).click()
+  await page.getByRole('button', { name: '分流图' }).click()
+  const modal = page.getByRole('dialog')
+  const chart = modal.getByRole('region', { name: '分流图' })
+  await chart.getByText('本机与局域网').waitFor()
+  assert.equal(await chart.getByRole('listitem').count(), 5)
+  assert.ok(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await chart.getByRole('button', { name: /OpenAI/ }).click()
+  await chart.getByText('自动选择 · 自动测速').waitFor()
+  await chart.getByRole('button', { name: /直连 3/ }).click()
+  assert.equal(await chart.getByRole('listitem').count(), 2)
+  await chart.getByRole('button', { name: /中国 IP/ }).click()
+  await chart.getByText('GEOIP,CN,DIRECT,no-resolve').waitFor()
+  await chart.getByRole('button', { name: /全部 7/ }).click()
+  await chart.getByRole('searchbox').fill('GitHub')
+  assert.equal(await chart.getByRole('listitem').count(), 1)
+  await chart.getByText('04 · 1 条规则').waitFor()
+  await modal.getByRole('button', { name: '关闭' }).click()
+  await page.getByText('查看并复制').click()
+  await modal.getByRole('button', { name: '分流规则' }).click()
+  await chart.getByText('07 · 兜底 MATCH').waitFor()
+  await modal.getByRole('button', { name: '编辑规则' }).click()
+  await modal.getByLabel('规则目标').last().selectOption('REJECT')
+  await modal.getByRole('button', { name: '分流图', exact: true }).click()
+  await chart.getByRole('button', { name: /兜底 MATCH.*拦截/ }).waitFor()
+  await modal.getByRole('button', { name: 'YAML', exact: true }).click()
+  assert.match(await modal.getByLabel('模板 YAML').inputValue(), /MATCH,REJECT/)
+})
+
+test('device rule map loads on request and keeps credentials out of the rendered diagram', async (t) => {
+  const device = { id: 'phone', name: '手机', sources: ['a'], original: true }
+  const raw = JSON.stringify({
+    proxies: [{ password: 'do-not-render', name: 'private-node' }],
+    'rule-providers': { news: { url: 'https://test.invalid/secret-path' } },
+    'proxy-groups': [{ name: '线路', type: 'select', proxies: ['private-node'] }, null],
+    rules: ['RULE-SET,news,线路', 'MATCH,线路'],
+  })
+  let calls = 0
+  const page = await openConsole(t, 'subhub', {
+    '/api/subhub': (r) => r.fulfill({ json: { sources: [], devices: [device], count: 0 } }),
+    '/api/subhub/preview': (r) => r.fulfill({ json: { body: ++calls === 1 ? raw : 'proxies: [secret]' } }),
+  })
+  await page.getByRole('button', { name: /^设备订阅/ }).click()
+  await page.getByRole('button', { name: '预览配置' }).click()
+  const modal = page.getByRole('dialog')
+  await modal.waitFor()
+  assert.equal(calls, 0)
+  await modal.getByRole('button', { name: '分流图' }).click()
+  await modal.getByRole('button', { name: /news/ }).click()
+  assert.equal(await modal.getByRole('listitem').count(), 2)
+  assert.equal(await modal.getByLabel('配置内容').count(), 0)
+  assert.doesNotMatch(await modal.textContent(), /do-not-render|secret-path|private-node/)
+  await modal.getByText('显示完整内容').click()
+  assert.equal(await modal.getByLabel('配置内容').inputValue(), raw)
+  assert.equal(calls, 1)
+  await modal.getByRole('button', { name: '关闭' }).click()
+  await page.getByRole('button', { name: '预览配置' }).click()
+  await modal.getByRole('button', { name: '分流图' }).click()
+  await modal.getByText(/未找到可展示/).waitFor()
+  assert.doesNotMatch(await modal.textContent(), /secret/)
+})
+
 test('mobile template editor copies builtins, previews a draft and saves without exposing device secrets', async (t) => {
   const basic = { id: 'basic', name: '基础配置', builtin: true, revision: 1 }
   const templates = [basic]

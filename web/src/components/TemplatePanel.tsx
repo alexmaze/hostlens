@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { parse, stringify } from 'yaml'
-import { Files, Layers, Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-react'
+import ProfileMap, { categories, strategies, RuleMap } from './RuleMap'
+import { Route, Files, Layers, Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-react'
 import {
   api,
   card,
@@ -27,20 +28,6 @@ const descriptions: Record<string, string> = {
   smart: '按服务分流，国内直连。客户端每日更新 MetaCubeX 规则集。',
   priority: '优先使用托管或已关联服务器的节点，故障时依次切换到备用节点。',
 }
-const categories: Record<string, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Claude',
-  'google-gemini': 'Gemini',
-  github: 'GitHub',
-  youtube: 'YouTube',
-  google: 'Google',
-  telegram: 'Telegram',
-  netflix: 'Netflix',
-  microsoft: 'Microsoft',
-  apple: 'Apple',
-  'category-ads-all': '广告拦截',
-  cn: '国内域名',
-}
 const panes = ['策略组', '分流规则', '远程规则集', 'DNS', 'YAML', '历史版本']
 const code = input + ' min-h-80 font-mono text-xs leading-5'
 function download(name: string, text: string) {
@@ -51,6 +38,7 @@ function download(name: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 export default function TemplatePanel({ view, search, reload }: Props) {
+  const [diagram, setDiagram] = useState<Template>()
   const [item, setItem] = useState<Template>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -109,6 +97,17 @@ export default function TemplatePanel({ view, search, reload }: Props) {
                 </div>
               </div>
               <div className="flex flex-wrap gap-1">
+                <button
+                  className={subtle}
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      setDiagram(await fetchJSON<Template>('/api/subhub/templates/' + t.id))
+                    })
+                  }
+                >
+                  <Route size={15} /> 分流图
+                </button>
                 <button className={button} disabled={busy} onClick={() => open(t.id)}>
                   {t.builtin ? '查看并复制' : '编辑'}
                 </button>
@@ -137,6 +136,11 @@ export default function TemplatePanel({ view, search, reload }: Props) {
             </section>
           )
         })}
+      {diagram && (
+        <Modal wide title={diagram.name + ' · 分流图'} busy={false} close={() => setDiagram(undefined)}>
+          <ProfileMap text={diagram.yaml} template />
+        </Modal>
+      )}
       {item && (
         <Editor
           item={item}
@@ -187,6 +191,7 @@ function Editor({
 }) {
   const [text, setText] = useState(item.yaml)
   const [name, setName] = useState(item.name)
+  const [visual, setVisual] = useState(true)
   const [pane, setPane] = useState(panes[0])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -346,12 +351,7 @@ function Editor({
                         })
                       }
                     >
-                      {Object.entries({
-                        select: '手动选择',
-                        'url-test': '自动测速',
-                        fallback: '故障转移',
-                        'load-balance': '负载均衡',
-                      }).map(([v, t]) => (
+                      {Object.entries(strategies).map(([v, t]) => (
                         <option key={v} value={v}>
                           {t}
                         </option>
@@ -456,6 +456,26 @@ function Editor({
             </>
           )}
           {doc && pane === '分流规则' && (
+            <div className="flex gap-1">
+              <button
+                className={visual ? primary : button}
+                aria-pressed={visual}
+                onClick={() => setVisual(true)}
+              >
+                <Route size={14} />
+                分流图
+              </button>
+              <button
+                className={!visual ? primary : button}
+                aria-pressed={!visual}
+                onClick={() => setVisual(false)}
+              >
+                编辑规则
+              </button>
+            </div>
+          )}
+          {doc && pane === '分流规则' && visual && <RuleMap doc={doc} template />}
+          {doc && pane === '分流规则' && !visual && (
             <>
               <p className={muted}>
                 从上到下首次匹配生效。保留最后一条 MATCH，规则集可在「远程规则集」中添加。
