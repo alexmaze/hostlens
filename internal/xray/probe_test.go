@@ -93,7 +93,11 @@ func TestLoopbackReality(t *testing.T) {
 	if e = svc.FinishManaged("local", task.ID, "inst", "Loopback", s.Settings.link(k), true); e != nil {
 		t.Fatal(e)
 	}
-	dev, e := svc.SaveDevice(subhub.DeviceInfo{Name: "test"})
+	sources := svc.View().Sources
+	if len(sources) != 1 || !sources[0].Managed {
+		t.Fatal("expected a single managed source")
+	}
+	dev, e := svc.SaveDevice(subhub.DeviceInfo{Name: "test", Sources: []string{sources[0].ID}})
 	if e != nil {
 		t.Fatal(e)
 	}
