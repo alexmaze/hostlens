@@ -31,11 +31,11 @@ func TestImportAndDeviceLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.download = func(_ context.Context, raw string) (string, error) {
+	s.download = func(_ context.Context, raw string) (Subscription, error) {
 		if raw != "https://sub.example/secret" {
 			t.Fatal("lost URL")
 		}
-		return testYAML, nil
+		return Subscription{Body: []byte(testYAML)}, nil
 	}
 	ctx := t.Context()
 	if err = s.SaveSource(ctx, "", SourceInput{Name: "remote", Enabled: true, Content: "https://sub.example/secret"}); err != nil {
@@ -66,7 +66,9 @@ func TestImportAndDeviceLifecycle(t *testing.T) {
 	if key == "" || link == pcLink {
 		t.Fatal("missing independent tokens")
 	}
-	s.download = func(context.Context, string) (string, error) { return "proxies: []", nil }
+	s.download = func(context.Context, string) (Subscription, error) {
+		return Subscription{Body: []byte("proxies: []")}, nil
+	}
 	if s.Refresh(ctx, id) == nil || s.View().Sources[0].Error == "" {
 		t.Fatal("bad refresh succeeded")
 	}
@@ -81,16 +83,16 @@ func TestImportAndDeviceLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Download(key)
+	sub, err := s.Download(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var doc map[string]any
-	if err = yaml.Unmarshal(b, &doc); err != nil || len(doc) != 1 || len(doc["proxies"].([]any)) != 2 || !strings.Contains(string(b), "HK (2)") || strings.Contains(string(b), "server.example") {
+	if err = yaml.Unmarshal(sub.Body, &doc); err != nil || len(doc) != 1 || len(doc["proxies"].([]any)) != 2 || !strings.Contains(string(sub.Body), "HK (2)") || strings.Contains(string(sub.Body), "server.example") {
 		t.Fatal("provider scope/unique naming failed")
 	}
-	b, err = s.Download(strings.TrimPrefix(pcLink, "/sub/"))
-	if err != nil || !strings.Contains(string(b), "proxy-groups:") || !strings.Contains(string(b), "reality-opts:") || strings.Contains(string(b), "external-controller") {
+	sub, err = s.Download(strings.TrimPrefix(pcLink, "/sub/"))
+	if err != nil || !strings.Contains(string(sub.Body), "proxy-groups:") || !strings.Contains(string(sub.Body), "reality-opts:") || strings.Contains(string(sub.Body), "external-controller") {
 		t.Fatal("invalid full profile")
 	}
 	if err = s.SaveSource(ctx, id, SourceInput{Name: "remote", Enabled: false}); err != nil {
@@ -158,7 +160,10 @@ func TestSourceExitSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	direct := 0
-	s.download = func(context.Context, string) (string, error) { direct++; return testYAML, nil }
+	s.download = func(context.Context, string) (Subscription, error) {
+		direct++
+		return Subscription{Body: []byte(testYAML)}, nil
+	}
 	input := SourceInput{Name: "import", Enabled: true, Content: "https://sub.example/private"}
 	if err = s.SaveSource(t.Context(), "", input); err != nil {
 		t.Fatal(err)
@@ -177,7 +182,10 @@ func TestSourceExitSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.download = func(context.Context, string) (string, error) { direct++; return testYAML, nil }
+	s.download = func(context.Context, string) (Subscription, error) {
+		direct++
+		return Subscription{Body: []byte(testYAML)}, nil
+	}
 	input.FetchNodeID = nil
 	if err = s.SaveSource(t.Context(), id, input); err != nil {
 		t.Fatal(err)
@@ -210,7 +218,10 @@ func TestOnlyManualUpdatesContactProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	hits := 0
-	download := func(context.Context, string) (string, error) { hits++; return testYAML, nil }
+	download := func(context.Context, string) (Subscription, error) {
+		hits++
+		return Subscription{Body: []byte(testYAML)}, nil
+	}
 	s.download = download
 	input := SourceInput{Name: "test", Content: "https://sub.example/private", Enabled: true}
 	if err = s.SaveSource(t.Context(), "", input); err != nil {
@@ -280,7 +291,10 @@ func TestOriginalSubscriptionSnapshot(t *testing.T) {
 		"rule-providers: {custom: {type: http, url: 'https://rules.example/private'}}\r\n" +
 		"dns: {enable: true}\r\n  "
 	hits := 0
-	download := func(context.Context, string) (string, error) { hits++; return body, nil }
+	download := func(context.Context, string) (Subscription, error) {
+		hits++
+		return Subscription{Body: []byte(body)}, nil
+	}
 	s.download = download
 	if err = s.SaveSource(ctx, "", SourceInput{Name: "airport", Enabled: true, Content: "https://sub.example/token"}); err != nil {
 		t.Fatal(err)
@@ -301,7 +315,7 @@ func TestOriginalSubscriptionSnapshot(t *testing.T) {
 	check := func(want string) {
 		t.Helper()
 		got, err := s.Download(key)
-		if err != nil || string(got) != want {
+		if err != nil || string(got.Body) != want {
 			t.Fatalf("original subscription changed: %v", err)
 		}
 	}
@@ -367,7 +381,7 @@ func TestOriginalSubscriptionScope(t *testing.T) {
 	if _, err = s.SaveDevice(d); err == nil || !strings.Contains(err.Error(), "手动更新") {
 		t.Fatal("expected manual refresh prompt", err)
 	}
-	s.download = func(context.Context, string) (string, error) { return testYAML, nil }
+	s.download = func(context.Context, string) (Subscription, error) { return Subscription{Body: []byte(testYAML)}, nil }
 	if err = s.Refresh(t.Context(), "old"); err != nil {
 		t.Fatal(err)
 	}

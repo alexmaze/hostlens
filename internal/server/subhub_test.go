@@ -132,3 +132,14 @@ func TestSubhubSwitchToOriginal(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteSubscriptionUserInfo(t *testing.T) {
+	for _, info := range []string{"", "upload=100; download=200; total=400; expire=1900000000"} {
+		w := httptest.NewRecorder()
+		writeSubscription(w, subhub.Subscription{Body: []byte("original"), UserInfo: info})
+		headers := w.Result().Header
+		if headers.Get("Subscription-Userinfo") != info || (len(headers.Values("Subscription-Userinfo")) > 0) != (info != "") || w.Body.String() != "original" {
+			t.Fatal("incorrect subscription response")
+		}
+	}
+}

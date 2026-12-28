@@ -36,7 +36,7 @@ func (s *Server) downloadProfile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := s.subhub.Download(r.PathValue("key"))
+	sub, err := s.subhub.Download(r.PathValue("key"))
 	if errors.Is(err, subhub.ErrMissing) {
 		http.NotFound(w, r)
 		return
@@ -45,9 +45,16 @@ func (s *Server) downloadProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	writeSubscription(w, sub)
+}
+
+func writeSubscription(w http.ResponseWriter, sub subhub.Subscription) {
 	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="HostLens.yaml"`)
-	w.Write(b)
+	if sub.UserInfo != "" {
+		w.Header().Set("Subscription-Userinfo", sub.UserInfo)
+	}
+	w.Write(sub.Body)
 }
 
 func (s *Server) handleSubhub(w http.ResponseWriter, r *http.Request) {

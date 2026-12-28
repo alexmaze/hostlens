@@ -68,12 +68,12 @@ var (
 	ErrRelayDial        = errors.New("拉取服务器无法连接订阅站点，请检查公网地址和网络")
 )
 
-func (s *Service) fetchSource(ctx context.Context, raw, via string) (string, error) {
+func (s *Service) fetchSource(ctx context.Context, raw, via string) (Subscription, error) {
 	if via == "" {
 		return s.download(ctx, raw)
 	}
 	if s.relay == nil {
-		return "", ErrRelayUnsupported
+		return Subscription{}, ErrRelayUnsupported
 	}
 	// Keep TLS, redirects, cookies and the URL on the Hub. A separate
 	// transport per request prevents connection reuse across exits.
@@ -102,18 +102,18 @@ var upstream = &http.Client{
 // Use the subscription format identifier from Mihomo v1.19.35.
 const subscriptionUA = "clash.meta/v1.19.35"
 
-func fetch(ctx context.Context, raw string) (string, error) {
+func fetch(ctx context.Context, raw string) (Subscription, error) {
 	return fetchWithClient(ctx, raw, upstream)
 }
 
-func fetchWithClient(ctx context.Context, raw string, client *http.Client) (string, error) {
+func fetchWithClient(ctx context.Context, raw string, client *http.Client) (Subscription, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || strings.ContainsAny(raw, "\r\n") {
-		return "", errors.New("请填写公网 HTTPS 订阅地址")
+		return Subscription{}, errors.New("请填写公网 HTTPS 订阅地址")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return "", errors.New("订阅地址无效")
+		return Subscription{}, errors.New("订阅地址无效")
 	}
 	req.Header.Set("User-Agent", subscriptionUA)
 	resp, err := client.Do(req)
@@ -122,11 +122,11 @@ func fetchWithClient(ctx context.Context, raw string, client *http.Client) (stri
 		for _, cause := range []error{ErrRelayOffline, ErrRelayUnsupported, ErrRelayDial} {
 			if errors.Is(err, cause) {
 				log.Printf("[subhub] stage=relay reason=%s", cause)
-				return "", cause
+				return Subscription{}, cause
 			}
 		}
 		log.Printf("[subhub] stage=fetch reason=transport timeout=%t", errors.Is(err, context.DeadlineExceeded))
-		return "", errors.New("拉取失败，请检查公网地址、证书或网络")
+		return Subscription{}, errors.New("拉取失败，请检查公网地址、证书或网络")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -144,13 +144,15 @@ func fetchWithClient(ctx context.Context, raw string, client *http.Client) (stri
 		}
 		// Never log response bodies, free-form headers, redirected URLs or credentials.
 		log.Printf("[subhub] stage=fetch status=%d reason=%s redirected=%t", resp.StatusCode, reason, resp.Request != nil && resp.Request.Response != nil)
-		return "", fmt.Errorf("上游返回 HTTP %d%s", resp.StatusCode, hint)
+		return Subscription{}, fmt.Errorf("上游返回 HTTP %d%s", resp.StatusCode, hint)
 	}
 	const limit = 4 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(b) > limit {
 		log.Print("[subhub] stage=fetch reason=read_or_size_limit")
-		return "", errors.New("读取失败或订阅超过 4 MiB")
+		return Subscription{}, errors.New("读取失败或订阅超过 4 MiB")
 	}
-	return string(b), nil
+	// Keep only quota and expiry metadata. In particular, do not relay
+	// cookies, provider URLs or upstream update schedules to devices.
+	return Subscription{Body: b, UserInfo: resp.Header.Get("Subscription-Userinfo")}, nil
 }

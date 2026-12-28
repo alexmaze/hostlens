@@ -98,12 +98,12 @@ func TestLoopbackReality(t *testing.T) {
 		t.Fatal(e)
 	}
 	path, _ := svc.Link(dev, false)
-	b, e := svc.Download(strings.TrimPrefix(path, "/sub/"))
+	sub, e := svc.Download(strings.TrimPrefix(path, "/sub/"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	var profile object
-	if e = yaml.Unmarshal(b, &profile); e != nil {
+	if e = yaml.Unmarshal(sub.Body, &profile); e != nil {
 		t.Fatal(e)
 	}
 	port := loopback(t)
@@ -111,7 +111,7 @@ func TestLoopbackReality(t *testing.T) {
 	// Override only the device's LAN bypass and external URL-test in the lab.
 	profile["rules"] = []string{"MATCH,Loopback · VLESS"}
 	delete(profile, "proxy-groups")
-	b, _ = yaml.Marshal(profile)
+	b, _ := yaml.Marshal(profile)
 	if e = os.WriteFile(filepath.Join(dir, "config.yaml"), b, 0600); e != nil {
 		t.Fatal(e)
 	}

@@ -33,11 +33,19 @@ type SourceInfo struct {
 	Managed     bool   `json:"managed,omitempty"`
 	Removed     bool   `json:"removed,omitempty"`
 }
+
+// Subscription keeps the response body and usage metadata from one successful
+// fetch together. Preserve the Original field name in encrypted v0.7.4 stores.
+type Subscription struct {
+	Body     []byte `json:"Original,omitempty"`
+	UserInfo string `json:",omitempty"`
+}
+
 type source struct {
 	SourceInfo
+	Subscription
 	URL      string
 	Nodes    []proxy
-	Original []byte `json:",omitempty"`
 	Revision uint64
 	Instance string
 }
@@ -64,7 +72,7 @@ type Service struct {
 	path     string
 	box      *dns.SecretBox
 	relay    RelayDial
-	download func(context.Context, string) (string, error)
+	download func(context.Context, string) (Subscription, error)
 	lastUsed map[string]int64
 }
 
@@ -178,7 +186,7 @@ func (s *Service) View() View {
 	defer s.mu.RUnlock()
 	v := View{Sources: []SourceView{}, Devices: []DeviceView{}, Count: len(aggregate(s.data.Sources, nil))}
 	for _, src := range s.data.Sources {
-		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}, HasOriginal: len(src.Original) > 0}
+		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}, HasOriginal: len(src.Body) > 0}
 		for _, p := range src.Nodes {
 			sv.Nodes = append(sv.Nodes, ProxyInfo{field(p, "name"), field(p, "type")})
 		}
@@ -256,7 +264,7 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 	if reload {
 		src.Remote = strings.HasPrefix(raw, "https://")
 		src.URL = ""
-		content := in.Content
+		content := Subscription{Body: []byte(in.Content)}
 		if !src.Remote && in.FetchNodeID == nil {
 			src.FetchNodeID = ""
 		}
@@ -272,11 +280,11 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 			}
 		}
 		stage = "parse"
-		nodes, skipped, err := parse(content)
+		nodes, skipped, err := parse(string(content.Body))
 		if err != nil {
 			return err
 		}
-		src.Original = []byte(content)
+		src.Subscription = content
 		src.Nodes, src.Skipped, src.Error = nodes, skipped, ""
 		src.Updated = time.Now().Unix()
 		src.Revision++
@@ -340,11 +348,11 @@ func (s *Service) Refresh(ctx context.Context, id string) error {
 	if !src.Remote {
 		return errors.New("仅支持刷新远程订阅")
 	}
-	raw, loadErr := s.fetchSource(ctx, src.URL, src.FetchNodeID)
+	content, loadErr := s.fetchSource(ctx, src.URL, src.FetchNodeID)
 	var nodes []proxy
 	var skipped int
 	if loadErr == nil {
-		nodes, skipped, loadErr = parse(raw)
+		nodes, skipped, loadErr = parse(string(content.Body))
 		if loadErr != nil {
 			log.Print("[subhub] operation=refresh stage=parse result=failed")
 		}
@@ -363,7 +371,7 @@ func (s *Service) Refresh(ctx context.Context, id string) error {
 				return nil
 			}
 			v.Revision++
-			v.Original = []byte(raw)
+			v.Subscription = content
 			v.Nodes, v.Skipped, v.Error, v.Updated = nodes, skipped, "", time.Now().Unix()
 			return nil
 		}
@@ -416,7 +424,7 @@ func (d DeviceInfo) originalSource(sources []source) (source, error) {
 		if src.Managed {
 			return source{}, errors.New("托管来源不支持原样分发")
 		}
-		if len(src.Original) == 0 {
+		if len(src.Body) == 0 {
 			if src.Remote {
 				return source{}, errors.New("尚未保存订阅原文，请先手动更新该来源")
 			}
@@ -494,22 +502,24 @@ func (s *Service) Link(id string, rotate bool) (string, error) {
 	return "", ErrMissing
 }
 
-func (d DeviceInfo) render(sources []source) ([]byte, error) {
+func (d DeviceInfo) render(sources []source) (Subscription, error) {
 	if d.Original {
 		src, err := d.originalSource(sources)
 		if err != nil || !src.Enabled {
-			return nil, ErrEmpty
+			return Subscription{}, ErrEmpty
 		}
-		return slices.Clone(src.Original), nil
+		src.Body = slices.Clone(src.Body)
+		return src.Subscription, nil
 	}
 	nodes := aggregate(sources, d.Sources)
 	if len(nodes) == 0 {
-		return nil, ErrEmpty
+		return Subscription{}, ErrEmpty
 	}
-	return profile(nodes, d.Provider)
+	body, err := profile(nodes, d.Provider)
+	return Subscription{Body: body}, err
 }
 
-func (s *Service) Download(key string) ([]byte, error) {
+func (s *Service) Download(key string) (Subscription, error) {
 	s.mu.RLock()
 	snapshot := s.data
 	s.mu.RUnlock()
@@ -517,14 +527,14 @@ func (s *Service) Download(key string) ([]byte, error) {
 		if subtle.ConstantTimeCompare([]byte(d.Token), []byte(key)) != 1 {
 			continue
 		}
-		b, err := d.render(snapshot.Sources)
+		sub, err := d.render(snapshot.Sources)
 		if err != nil {
-			return nil, err
+			return Subscription{}, err
 		}
 		s.mu.Lock()
 		s.lastUsed[d.ID] = time.Now().Unix()
 		s.mu.Unlock()
-		return b, nil
+		return sub, nil
 	}
-	return nil, ErrMissing
+	return Subscription{}, ErrMissing
 }

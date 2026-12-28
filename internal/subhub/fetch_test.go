@@ -39,7 +39,7 @@ func TestSubscriptionHTTPDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.download = func(ctx context.Context, raw string) (string, error) {
+	s.download = func(ctx context.Context, raw string) (Subscription, error) {
 		return fetchWithClient(ctx, raw, ts.Client())
 	}
 	for _, tc := range []struct{ path, hint, reason string }{
@@ -63,5 +63,79 @@ func TestSubscriptionHTTPDiagnostics(t *testing.T) {
 	}
 	if err := s.SaveSource(t.Context(), "", SourceInput{Name: private, Enabled: true, Content: ts.URL + "/valid?key=" + private}); err != nil || s.View().Count != 2 {
 		t.Fatal("valid subscription import failed", err)
+	}
+}
+
+func TestOriginalSubscriptionUserInfo(t *testing.T) {
+	const initial = "upload=32; download=512; total=1024; expire=1987654321"
+	const updated = "upload=32; download=768; total=1024; expire=1987654321"
+	responses := make(chan Subscription, 4)
+	responses <- Subscription{Body: []byte(testYAML), UserInfo: initial}
+	responses <- Subscription{Body: []byte("proxies: []"), UserInfo: updated}
+	responses <- Subscription{Body: []byte(testYAML), UserInfo: updated}
+	responses <- Subscription{Body: []byte(testYAML)}
+	close(responses)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response, ok := <-responses
+		if !ok {
+			t.Error("unexpected upstream request")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if response.UserInfo != "" {
+			w.Header().Set("subscription-userinfo", response.UserInfo)
+		}
+		w.Write(response.Body)
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	open := func() *Service {
+		s, err := New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.download = func(ctx context.Context, raw string) (Subscription, error) {
+			return fetchWithClient(ctx, raw, ts.Client())
+		}
+		return s
+	}
+	s := open()
+	if err := s.SaveSource(t.Context(), "", SourceInput{Name: "remote", Content: ts.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	src := s.View().Sources[0].ID
+	device := DeviceInfo{Name: "phone", Sources: []string{src}, Original: true}
+	id, err := s.SaveDevice(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.Link(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		sub, err := s.Download(strings.TrimPrefix(path, "/sub/"))
+		if err != nil || sub.UserInfo != want || string(sub.Body) != testYAML {
+			t.Fatalf("wrong subscription snapshot: got userinfo %q, want %q, err %v", sub.UserInfo, want, err)
+		}
+	}
+	s = open()
+	check(initial)
+	for _, provider := range []bool{false, true} {
+		sub, err := (DeviceInfo{Sources: device.Sources, Provider: provider}).render(s.data.Sources)
+		if err != nil || sub.UserInfo != "" {
+			t.Fatal("generated profiles must not include the upstream quota", err)
+		}
+	}
+	if err = s.Refresh(t.Context(), src); err == nil {
+		t.Fatal("accepted invalid subscription")
+	}
+	check(initial)
+	for _, want := range []string{updated, ""} {
+		if err = s.Refresh(t.Context(), src); err != nil {
+			t.Fatal(err)
+		}
+		check(want)
 	}
 }

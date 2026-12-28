@@ -61,7 +61,7 @@ func TestManagedDistribution(t *testing.T) {
 	}
 	for _, p := range []string{path, selected} {
 		b, e := svc.Download(strings.TrimPrefix(p, "/sub/"))
-		if e != nil || !strings.Contains(string(b), "port: 8443") {
+		if e != nil || !strings.Contains(string(b.Body), "port: 8443") {
 			t.Fatal("device did not get updated port")
 		}
 	}
@@ -123,7 +123,7 @@ func TestRealityOptionsForExistingDevices(t *testing.T) {
 		var doc struct {
 			Proxies []proxy `yaml:"proxies"`
 		}
-		if err = yaml.Unmarshal(raw, &doc); err != nil || len(doc.Proxies) != 1 {
+		if err = yaml.Unmarshal(raw.Body, &doc); err != nil || len(doc.Proxies) != 1 {
 			t.Fatal("invalid subscription", err)
 		}
 		opts := doc.Proxies[0]["reality-opts"].(proxy)
