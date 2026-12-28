@@ -42,6 +42,7 @@ type Source = {
   id: string
   name: string
   remote: boolean
+  hasOriginal: boolean
   nodeId: string
   fetchNodeId: string
   enabled: boolean
@@ -54,6 +55,7 @@ type Device = {
   id: string
   name: string
   provider: boolean
+  original: boolean
   sources: string[]
   count: number
   lastUsed: number
@@ -105,7 +107,9 @@ function SourceFields({ item, nodeId, nodes }: { item?: Source; nodeId?: string;
           placeholder={item ? '留空保留原内容，输入新内容将整组替换' : 'https://… 或 vless://…'}
         />
       </label>
-      <p className={muted}>支持公网 HTTPS 订阅、Clash YAML 和多行 VLESS、SS、Trojan、HY2 链接。仅导入节点。</p>
+      <p className={muted}>
+        支持公网 HTTPS 订阅、Clash YAML 和多行 VLESS、SS、Trojan、HY2 链接。设备订阅可选择原样分发。
+      </p>
       <input type="hidden" name="fetchNodeId" value={remote ? via : ''} />
       <input type="hidden" name="nodeId" value={remote ? '' : bound} />
       {remote ? (
@@ -157,6 +161,92 @@ function SourceFields({ item, nodeId, nodes }: { item?: Source; nodeId?: string;
   )
 }
 
+function originalSourceHint(s: Source) {
+  if (s.managed) return '（托管节点不支持）'
+  if (!s.hasOriginal) return s.remote ? '（请先手动更新）' : '（请重新粘贴内容）'
+  return s.enabled ? '' : '（已暂停）'
+}
+
+function DeviceFields({ item, sources }: { item?: Device; sources: Source[] }) {
+  const [format, setFormat] = useState(item?.original ? 'original' : item?.provider ? 'provider' : 'profile')
+  const [all, setAll] = useState(!item?.sources.length)
+  const single = item?.sources.length === 1 ? sources.find((s) => s.id === item.sources[0]) : undefined
+  return (
+    <>
+      <label className="block">
+        订阅格式
+        <select className={input} name="format" value={format} onChange={(e) => setFormat(e.target.value)}>
+          <option value="profile">完整配置 · Mihomo / Clash Meta for Android</option>
+          <option value="provider">仅节点 · proxy-providers</option>
+          <option value="original">原样分发 · 保留来源的分流规则和策略组</option>
+        </select>
+      </label>
+      {format === 'original' ? (
+        <>
+          <label className="block">
+            订阅来源
+            <select
+              className={input}
+              name="source"
+              required
+              defaultValue={single?.hasOriginal ? single.id : ''}
+            >
+              <option disabled value="">
+                请选择一个来源
+              </option>
+              {sources.map((s) => (
+                <option key={s.id} value={s.id} disabled={!s.hasOriginal}>
+                  {s.name}
+                  {originalSourceHint(s)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className={muted}>
+            直接分发上次成功导入的原文，不合并或重命名节点。分流规则、策略组、DNS 等设置均由来源决定。
+            原文可能包含访问凭据，仅用于可信来源和设备。
+          </p>
+        </>
+      ) : (
+        <>
+          <p className={muted}>
+            {format === 'provider'
+              ? '仅输出节点，供客户端已有的分流配置使用。'
+              : '使用 HostLens 的自动测速和分流规则，局域网直连，其他流量走代理。要保留来源的规则，请选原样分发。'}
+          </p>
+          <label className="flex gap-2">
+            <input
+              type="checkbox"
+              name="all"
+              className="accent-indigo-600"
+              checked={all}
+              onChange={(e) => setAll(e.target.checked)}
+            />
+            全部来源（含以后新增的来源）
+          </label>
+          {!all && (
+            <div className="max-h-48 space-y-2 overflow-auto">
+              {sources.map((s) => (
+                <label className="flex gap-2" key={s.id}>
+                  <input
+                    type="checkbox"
+                    className="accent-indigo-600"
+                    name="source"
+                    value={s.id}
+                    defaultChecked={item?.sources.includes(s.id)}
+                  />
+                  {s.name}
+                  {!s.enabled && '（已暂停）'}
+                </label>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
 export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, onPolicy }: Props) {
   const [view, setView] = useState<View>({ sources: [], devices: [], count: 0 })
   const [tab, setTab] = useState<Tab>('sources')
@@ -164,7 +254,6 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
-  const [all, setAll] = useState(true)
   const load = useCallback(async () => {
     const data = await fetchJSON<View>('/api/subhub')
     setView(data)
@@ -250,10 +339,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
           <button
             className={primary}
             disabled={busy || !view.sources.length}
-            onClick={() => {
-              setAll(true)
-              open({ kind: 'device' })
-            }}
+            onClick={() => open({ kind: 'device' })}
           >
             <Link2 size={15} />
             创建设备订阅
@@ -411,10 +497,15 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
               </div>
             </div>
             {s.error && <p className="mt-2 text-xs text-amber-600">{s.error}，继续使用上一次成功的配置。</p>}
+            {!s.managed && !s.hasOriginal && (
+              <p className={muted + ' mt-2'}>
+                如需原样分发，请先{s.remote ? '点击「手动更新」' : '编辑来源并重新粘贴内容'}。
+              </p>
+            )}
             <details className="group mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
               <summary className="flex cursor-pointer list-none items-center gap-1 text-xs">
                 <ChevronRight size={14} className="group-open:rotate-90" />
-                {s.nodes.length} 个节点{' '}
+                节点池收录 {s.nodes.length} 个节点{' '}
                 {s.skipped > 0 && (
                   <span className="text-amber-600">· 已跳过 {s.skipped} 条无效或不支持的记录</span>
                 )}
@@ -440,10 +531,10 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
           <div key={d.id} className={card + ' flex flex-wrap items-center justify-between gap-3 p-4'}>
             <div className="min-w-0">
               <h3 className="break-all font-semibold">
-                {d.name} · {d.provider ? '节点列表' : '完整配置'}
+                {d.name} · {d.original ? '原样分发' : d.provider ? '节点列表' : '完整配置'}
               </h3>
               <p className={muted + ' break-all'}>
-                {d.count} 个节点 ·{' '}
+                {!d.original && `${d.count} 个节点 · `}
                 {d.sources.length
                   ? view.sources
                       .filter((s) => d.sources.includes(s.id))
@@ -452,7 +543,11 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                   : '全部来源'}
               </p>
               <p className={muted}>{d.lastUsed ? '最近拉取 ' + date(d.lastUsed) : '本次 Hub 启动后尚未拉取'}</p>
-              {!d.count && <p className="text-xs text-amber-600">暂无节点，订阅将返回 503 以保留客户端原配置。</p>}
+              {!d.count && (
+                <p className="text-xs text-amber-600">
+                  {d.original ? '原文不可用' : '暂无节点'}，订阅将返回 503 以保留客户端原配置。
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap gap-1">
               <button className={primary} disabled={busy} onClick={() => run(() => showLink(d.id, d.name))}>
@@ -462,10 +557,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
               <button
                 className={subtle}
                 disabled={busy}
-                onClick={() => {
-                  setAll(!d.sources.length)
-                  open({ kind: 'device', item: d })
-                }}
+                onClick={() => open({ kind: 'device', item: d })}
               >
                 编辑
               </button>
@@ -551,15 +643,16 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
               const values = new FormData(event.currentTarget)
               const id = dialog.item?.id
               const name = String(values.get('name')).trim()
-              const selected = all ? [] : values.getAll('source')
-              if (!all && !selected.length) {
+              const format = values.get('format')
+              const selected = values.getAll('source')
+              if (!values.has('all') && !selected.length) {
                 setError('请选择至少一个来源')
                 return
               }
               run(async () => {
                 const result = await api<{ id: string }>(
                   id ? 'devices/' + id : 'devices',
-                  { name, sources: selected, provider: values.get('format') === 'provider' },
+                  { name, sources: selected, provider: format === 'provider', original: format === 'original' },
                   id ? 'PUT' : 'POST',
                 )
                 setTab('devices')
@@ -579,46 +672,7 @@ export function SubHubPage({ nodes, search, refreshTick, onFiles, onTerminal, on
                 placeholder="例如 Android 手机"
               />
             </label>
-            <label className="block">
-              订阅格式
-              <select
-                className={input}
-                name="format"
-                defaultValue={dialog.item?.provider ? 'provider' : 'profile'}
-              >
-                <option value="profile">完整配置 · Mihomo / Clash Meta for Android</option>
-                <option value="provider">仅节点 · proxy-providers</option>
-              </select>
-            </label>
-            <p className={muted}>
-              完整配置默认自动测速，可手动选择节点。局域网直连，其他流量走代理。已有分流规则可选择仅节点模式。
-            </p>
-            <label className="flex gap-2">
-              <input
-                type="checkbox"
-                className="accent-indigo-600"
-                checked={all}
-                onChange={(e) => setAll(e.target.checked)}
-              />
-              全部来源（含以后新增的来源）
-            </label>
-            {!all && (
-              <div className="max-h-48 space-y-2 overflow-auto">
-                {view.sources.map((s) => (
-                  <label className="flex gap-2" key={s.id}>
-                    <input
-                      type="checkbox"
-                      className="accent-indigo-600"
-                      name="source"
-                      value={s.id}
-                      defaultChecked={dialog.item?.sources.includes(s.id)}
-                    />
-                    {s.name}
-                    {!s.enabled && '（已暂停）'}
-                  </label>
-                ))}
-              </div>
-            )}
+            <DeviceFields item={dialog.item} sources={view.sources} />
             {errorBox}
             {save}
           </form>

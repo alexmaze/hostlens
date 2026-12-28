@@ -37,6 +37,7 @@ type source struct {
 	SourceInfo
 	URL      string
 	Nodes    []proxy
+	Original []byte `json:",omitempty"`
 	Revision uint64
 	Instance string
 }
@@ -45,6 +46,7 @@ type DeviceInfo struct {
 	Name     string   `json:"name"`
 	Sources  []string `json:"sources"`
 	Provider bool     `json:"provider"`
+	Original bool     `json:"original"`
 }
 type device struct {
 	DeviceInfo
@@ -157,7 +159,8 @@ type ProxyInfo struct {
 }
 type SourceView struct {
 	SourceInfo
-	Nodes []ProxyInfo `json:"nodes"`
+	Nodes       []ProxyInfo `json:"nodes"`
+	HasOriginal bool        `json:"hasOriginal"`
 }
 type DeviceView struct {
 	DeviceInfo
@@ -175,7 +178,7 @@ func (s *Service) View() View {
 	defer s.mu.RUnlock()
 	v := View{Sources: []SourceView{}, Devices: []DeviceView{}, Count: len(aggregate(s.data.Sources, nil))}
 	for _, src := range s.data.Sources {
-		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}}
+		sv := SourceView{SourceInfo: src.SourceInfo, Nodes: []ProxyInfo{}, HasOriginal: len(src.Original) > 0}
 		for _, p := range src.Nodes {
 			sv.Nodes = append(sv.Nodes, ProxyInfo{field(p, "name"), field(p, "type")})
 		}
@@ -183,7 +186,12 @@ func (s *Service) View() View {
 	}
 	for _, d := range s.data.Devices {
 		count := v.Count
-		if len(d.Sources) > 0 {
+		if d.Original {
+			count = 0
+			if src, err := d.originalSource(s.data.Sources); err == nil && src.Enabled {
+				count = len(src.Nodes)
+			}
+		} else if len(d.Sources) > 0 {
 			count = len(aggregate(s.data.Sources, d.Sources))
 		}
 		v.Devices = append(v.Devices, DeviceView{d.DeviceInfo, s.lastUsed[d.ID], count})
@@ -248,6 +256,7 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 	if reload {
 		src.Remote = strings.HasPrefix(raw, "https://")
 		src.URL = ""
+		content := in.Content
 		if !src.Remote && in.FetchNodeID == nil {
 			src.FetchNodeID = ""
 		}
@@ -257,17 +266,17 @@ func (s *Service) SaveSource(ctx context.Context, id string, in SourceInput) (er
 		if src.Remote {
 			src.URL = raw
 			stage = "fetch"
-			content, err := s.fetchSource(ctx, raw, src.FetchNodeID)
+			content, err = s.fetchSource(ctx, raw, src.FetchNodeID)
 			if err != nil {
 				return err
 			}
-			raw = content
 		}
 		stage = "parse"
-		nodes, skipped, err := parse(raw)
+		nodes, skipped, err := parse(content)
 		if err != nil {
 			return err
 		}
+		src.Original = []byte(content)
 		src.Nodes, src.Skipped, src.Error = nodes, skipped, ""
 		src.Updated = time.Now().Unix()
 		src.Revision++
@@ -354,6 +363,7 @@ func (s *Service) Refresh(ctx context.Context, id string) error {
 				return nil
 			}
 			v.Revision++
+			v.Original = []byte(raw)
 			v.Nodes, v.Skipped, v.Error, v.Updated = nodes, skipped, "", time.Now().Unix()
 			return nil
 		}
@@ -395,15 +405,43 @@ func (s *Service) Remove(id string, isDevice bool) error {
 	})
 }
 
+func (d DeviceInfo) originalSource(sources []source) (source, error) {
+	if d.Provider || len(d.Sources) != 1 {
+		return source{}, errors.New("原样分发只能选择一个来源，不能同时选择仅节点")
+	}
+	for _, src := range sources {
+		if src.ID != d.Sources[0] {
+			continue
+		}
+		if src.Managed {
+			return source{}, errors.New("托管来源不支持原样分发")
+		}
+		if len(src.Original) == 0 {
+			if src.Remote {
+				return source{}, errors.New("尚未保存订阅原文，请先手动更新该来源")
+			}
+			return source{}, errors.New("尚未保存订阅原文，请编辑来源并重新粘贴内容")
+		}
+		return src, nil
+	}
+	return source{}, errors.New("所选来源不存在")
+}
+
 func (s *Service) SaveDevice(d DeviceInfo) (string, error) {
 	d.Name = strings.TrimSpace(d.Name)
 	if !validName(d.Name) {
 		return "", errors.New("请填写有效的设备名称")
 	}
 	err := s.change(func(st *state) error {
-		for _, id := range d.Sources {
-			if !slices.ContainsFunc(st.Sources, func(v source) bool { return v.ID == id }) {
-				return errors.New("所选来源不存在")
+		if d.Original {
+			if _, err := d.originalSource(st.Sources); err != nil {
+				return err
+			}
+		} else {
+			for _, id := range d.Sources {
+				if !slices.ContainsFunc(st.Sources, func(v source) bool { return v.ID == id }) {
+					return errors.New("所选来源不存在")
+				}
 			}
 		}
 		if len(d.Sources) == 0 {
@@ -456,6 +494,21 @@ func (s *Service) Link(id string, rotate bool) (string, error) {
 	return "", ErrMissing
 }
 
+func (d DeviceInfo) render(sources []source) ([]byte, error) {
+	if d.Original {
+		src, err := d.originalSource(sources)
+		if err != nil || !src.Enabled {
+			return nil, ErrEmpty
+		}
+		return slices.Clone(src.Original), nil
+	}
+	nodes := aggregate(sources, d.Sources)
+	if len(nodes) == 0 {
+		return nil, ErrEmpty
+	}
+	return profile(nodes, d.Provider)
+}
+
 func (s *Service) Download(key string) ([]byte, error) {
 	s.mu.RLock()
 	snapshot := s.data
@@ -464,11 +517,7 @@ func (s *Service) Download(key string) ([]byte, error) {
 		if subtle.ConstantTimeCompare([]byte(d.Token), []byte(key)) != 1 {
 			continue
 		}
-		nodes := aggregate(snapshot.Sources, d.Sources)
-		if len(nodes) == 0 {
-			return nil, ErrEmpty
-		}
-		b, err := profile(nodes, d.Provider)
+		b, err := d.render(snapshot.Sources)
 		if err != nil {
 			return nil, err
 		}

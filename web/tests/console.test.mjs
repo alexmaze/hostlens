@@ -256,3 +256,40 @@ test('back restores a filtered DNS list after a delayed reload', async (t) => {
   assert.equal(await search.inputValue(), 'demo')
   await page.waitForFunction(() => document.querySelector('main').scrollTop > 500)
 })
+
+test('original subscription selects one cached source and keeps it when editing', async (t) => {
+  const sources = [
+    { id: 'old', name: '旧订阅', remote: true, hasOriginal: false },
+    { id: 'ready', name: '机场', remote: true, hasOriginal: true },
+    { id: 'managed', name: '托管', managed: true, hasOriginal: false },
+  ].map((s) => ({ ...s, enabled: true, nodes: [], nodeId: '', fetchNodeId: '' }))
+  let device = { id: 'phone', name: '手机', count: 2, sources: [], provider: true }
+  const page = await openConsole(t, 'subhub', {
+    '/api/subhub': (r) => r.fulfill({ json: { sources, devices: [device], count: 2 } }),
+    '/api/subhub/devices/phone': (r) => {
+      device = { ...device, ...r.request().postDataJSON() }
+      return r.fulfill({ json: { id: device.id } })
+    },
+  })
+  await page.getByRole('button', { name: /^设备订阅/ }).click()
+  const edit = page.getByRole('button', { name: '编辑', exact: true })
+  await edit.click()
+  const dialog = page.getByRole('dialog')
+  const format = dialog.getByLabel('订阅格式')
+  assert.equal(await format.inputValue(), 'provider')
+  await format.selectOption('original')
+  assert.equal(await dialog.getByRole('checkbox').count(), 0)
+  const source = dialog.getByLabel('订阅来源')
+  assert.equal(await source.inputValue(), '')
+  assert.ok(await source.locator('option[value="old"]').isDisabled())
+  assert.ok(await source.locator('option[value="managed"]').isDisabled())
+  await source.selectOption('ready')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await page.getByText('手机 · 原样分发').waitFor()
+  assert.equal(device.original, true)
+  assert.equal(device.provider, false)
+  assert.deepEqual(device.sources, ['ready'])
+  await edit.click()
+  assert.equal(await format.inputValue(), 'original')
+  assert.equal(await source.inputValue(), 'ready')
+})

@@ -267,3 +267,122 @@ func TestRealityDefaultsBeforeDeduplication(t *testing.T) {
 		t.Fatal("expected a single enabled node, explicit opt-out and unchanged TLS node")
 	}
 }
+
+func TestOriginalSubscriptionSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	body := "\ufeff# original\r\n" + strings.ReplaceAll(testYAML, "\n", "\r\n") +
+		"proxy-groups: [{name: HK组, type: select, proxies: [HK]}]\r\n" +
+		"rule-providers: {custom: {type: http, url: 'https://rules.example/private'}}\r\n" +
+		"dns: {enable: true}\r\n  "
+	hits := 0
+	download := func(context.Context, string) (string, error) { hits++; return body, nil }
+	s.download = download
+	if err = s.SaveSource(ctx, "", SourceInput{Name: "airport", Enabled: true, Content: "https://sub.example/token"}); err != nil {
+		t.Fatal(err)
+	}
+	src := s.View().Sources[0]
+	if !src.HasOriginal {
+		t.Fatal("missing original")
+	}
+	id, err := s.SaveDevice(DeviceInfo{Name: "phone", Sources: []string{src.ID}, Original: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.Link(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.TrimPrefix(path, "/sub/")
+	check := func(want string) {
+		t.Helper()
+		got, err := s.Download(key)
+		if err != nil || string(got) != want {
+			t.Fatalf("original subscription changed: %v", err)
+		}
+	}
+	check(body)
+	view := s.View()
+	summary, err := json.Marshal(view)
+	if err != nil || bytes.Contains(summary, []byte("rules.example")) || bytes.Contains(summary, []byte(base64.StdEncoding.EncodeToString([]byte(body)))) || !view.Devices[0].Original || view.Devices[0].LastUsed == 0 {
+		t.Fatal("unexpected management view")
+	}
+	s, err = New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.download = download
+	check(body)
+	if hits != 1 {
+		t.Fatal("download contacted upstream")
+	}
+	previous := body
+	body = "proxies: []"
+	if err = s.Refresh(ctx, src.ID); err == nil {
+		t.Fatal("invalid refresh succeeded")
+	}
+	check(previous)
+	body = "# updated\n" + testYAML
+	if err = s.Refresh(ctx, src.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(body)
+	if err = s.SaveSource(ctx, src.ID, SourceInput{Name: "paused"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Download(key); !errors.Is(err, ErrEmpty) || s.View().Devices[0].Count != 0 {
+		t.Fatal("paused source distributed")
+	}
+	if err = s.SaveSource(ctx, src.ID, SourceInput{Name: "resumed", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(body)
+}
+
+func TestOriginalSubscriptionScope(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old snapshots contain only the parsed nodes. No request may implicitly
+	// fetch the original content or substitute a generated profile.
+	err = s.change(func(st *state) error {
+		st.Sources = []source{
+			{SourceInfo: SourceInfo{ID: "old", Remote: true, Enabled: true}, URL: "https://sub.example", Nodes: []proxy{parseLink(testLink)}},
+			{SourceInfo: SourceInfo{ID: "managed", Managed: true, Enabled: true}, Nodes: []proxy{parseLink(testLink)}},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.View().Sources[0].HasOriginal {
+		t.Fatal("old snapshot advertised an original")
+	}
+	d := DeviceInfo{Name: "phone", Original: true, Sources: []string{"old"}}
+	if _, err = s.SaveDevice(d); err == nil || !strings.Contains(err.Error(), "手动更新") {
+		t.Fatal("expected manual refresh prompt", err)
+	}
+	s.download = func(context.Context, string) (string, error) { return testYAML, nil }
+	if err = s.Refresh(t.Context(), "old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []DeviceInfo{
+		{Name: "all", Original: true},
+		{Name: "multiple", Original: true, Sources: []string{"old", "old"}},
+		{Name: "missing", Original: true, Sources: []string{"missing"}},
+		{Name: "managed", Original: true, Sources: []string{"managed"}},
+		{Name: "conflict", Original: true, Sources: d.Sources, Provider: true},
+	} {
+		if _, err = s.SaveDevice(invalid); err == nil {
+			t.Errorf("accepted %s", invalid.Name)
+		}
+	}
+	if _, err = s.SaveDevice(d); err != nil {
+		t.Fatal(err)
+	}
+}

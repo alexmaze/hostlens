@@ -104,3 +104,31 @@ func TestXrayAgentStatus(t *testing.T) {
 		t.Fatal(res.Code)
 	}
 }
+
+func TestSubhubSwitchToOriginal(t *testing.T) {
+	srv, h := newAuthTestServer(t)
+	srv.disableAuthForTest = true
+	raw := "\n# keep this comment\nproxies:\n  - {name: HK, type: trojan, server: a.example, port: 443, password: pass}\nrules: ['MATCH,HK']\n\n"
+	if err := srv.subhub.SaveSource(t.Context(), "", subhub.SourceInput{Name: "manual", Content: raw, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := srv.subhub.SaveDevice(subhub.DeviceInfo{Name: "phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := srv.subhub.Link(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := srv.subhub.View().Sources[0].ID
+	for _, original := range []bool{true, false} {
+		in := map[string]any{"name": "phone", "sources": []string{src}, "original": original}
+		if res := doJSONReq(h, "PUT", "/api/subhub/devices/"+id, in, nil, nil); res.Code != 200 {
+			t.Fatal(res.Body.String())
+		}
+		res := doJSONReq(h, "GET", path, nil, nil, nil)
+		if res.Code != 200 || (res.Body.String() == raw) != original || !strings.Contains(res.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("wrong download after switching original=%t: status %d", original, res.Code)
+		}
+	}
+}
